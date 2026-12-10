@@ -1,0 +1,4 @@
+.pixel/
+node_modules/
+opencode.jsonc
+package-lock.json

@@ -1,0 +1,1114 @@
+#!/usr/bin/env node
+
+// adapters/claude/src/cli.ts
+import fs7 from "node:fs";
+import path6 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// core/config.ts
+import fs from "node:fs";
+import path from "node:path";
+var DEFAULT_SECTIONS = [
+  { id: "adr", title: "ADRs", hint: "Decisions with rationale and alternatives" },
+  { id: "concepts", title: "Concepts", hint: "Durable explanations of how things work" },
+  { id: "architecture", title: "Architecture", hint: "System shape, boundaries, and data flows" },
+  { id: "feedback", title: "Feedback", hint: "Durable agent-behavior rules and personal preferences" }
+];
+var ALLOWED_OPTIONS = new Set(["root", "dir", "sections"]);
+var SECTION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+function invalid(source, message) {
+  throw new Error(`decisiontrail configuration in ${source}: ${message}`);
+}
+function readLayer(file) {
+  if (!fs.existsSync(file))
+    return {};
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    return invalid(file, `cannot be read (${error.message}).`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return invalid(file, `is not valid JSON (${error.message}).`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return invalid(file, "must be a JSON object.");
+  }
+  return parsed;
+}
+function merge(layers) {
+  const merged = new Map;
+  for (const { file } of layers) {
+    for (const [key, value] of Object.entries(readLayer(file))) {
+      if (!ALLOWED_OPTIONS.has(key)) {
+        invalid(file, `unknown option "${key}". Accepted keys: root, dir, sections.`);
+      }
+      merged.set(key, { value, source: file });
+    }
+  }
+  return merged;
+}
+function resolveRoot(merged) {
+  const entry = merged.get("root");
+  if (!entry)
+    return "./docs";
+  if (typeof entry.value !== "string" || entry.value.trim().length === 0) {
+    invalid(entry.source, '"root" must be a non-empty path string.');
+  }
+  return entry.value;
+}
+function resolveDirectory(merged) {
+  const entry = merged.get("dir");
+  if (!entry)
+    return ".wiki";
+  const value = entry.value;
+  if (typeof value !== "string" || value.trim().length === 0 || value === "." || value === ".." || value.includes("/") || value.includes("\\")) {
+    invalid(entry.source, '"dir" must be one directory name (no separators, ".", or "..").');
+  }
+  return value;
+}
+function resolveSections(merged) {
+  const entry = merged.get("sections");
+  if (!entry)
+    return DEFAULT_SECTIONS;
+  const source = entry.source;
+  if (!Array.isArray(entry.value) || entry.value.length === 0) {
+    invalid(source, '"sections" must be a non-empty array.');
+  }
+  const ids = new Set;
+  return entry.value.map((section, index) => {
+    if (section === null || typeof section !== "object" || Array.isArray(section)) {
+      invalid(source, `sections[${index}] must be an object with id and title.`);
+    }
+    const value = section;
+    for (const key of Object.keys(value)) {
+      if (!["id", "title", "hint"].includes(key))
+        invalid(source, `sections[${index}] has unknown key "${key}".`);
+    }
+    if (typeof value.id !== "string" || !SECTION_ID.test(value.id)) {
+      invalid(source, `sections[${index}].id must match ${SECTION_ID}.`);
+    }
+    if (ids.has(value.id))
+      invalid(source, `duplicate section id "${value.id}".`);
+    ids.add(value.id);
+    if (typeof value.title !== "string" || value.title.trim() === "") {
+      invalid(source, `sections[${index}].title must be a non-empty string.`);
+    }
+    if (value.hint !== undefined && typeof value.hint !== "string") {
+      invalid(source, `sections[${index}].hint must be a string when provided.`);
+    }
+    return { id: value.id, title: value.title, ...value.hint === undefined ? {} : { hint: value.hint } };
+  });
+}
+function resolveConfig(options, projectDirectory, referenceFile) {
+  if (!projectDirectory)
+    invalid("config", "No project directory was provided.");
+  if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options))) {
+    invalid("opencode.json", "plugin options must be an object.");
+  }
+  const legacyProjectConfig = path.join(projectDirectory, ".opencode", "memorize.json");
+  const projectConfig = path.join(projectDirectory, ".memorize.json");
+  const merged = merge([
+    { file: referenceFile },
+    { file: legacyProjectConfig },
+    { file: projectConfig }
+  ]);
+  for (const [key, value] of Object.entries(options ?? {})) {
+    if (!ALLOWED_OPTIONS.has(key)) {
+      invalid("opencode.json", `unknown option "${key}". Accepted keys: root, dir, sections.`);
+    }
+    merged.set(key, { value, source: "opencode.json" });
+  }
+  const root = resolveRoot(merged);
+  const directory = resolveDirectory(merged);
+  const sections = resolveSections(merged);
+  const resolvedRoot = path.resolve(projectDirectory, root);
+  return { root: resolvedRoot, directory: path.join(resolvedRoot, directory), sections };
+}
+// core/store.ts
+import fs5 from "node:fs";
+import path4 from "node:path";
+
+// core/cache.ts
+import fs3 from "node:fs";
+
+// core/parse.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+function normalize(value) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+function tokens(value) {
+  return normalize(value).match(/[a-z0-9]+/g) ?? [];
+}
+function extractLinks(body) {
+  const links = new Set;
+  for (const match of body.matchAll(/\[\[([^\]]+)\]\]/g)) {
+    links.add(match[1].replace(/\.md$/, "").replace(/^\.\//, ""));
+  }
+  return [...links];
+}
+function abstractOf(body) {
+  const paragraph = body.split(/\r?\n/).map((line) => line.replace(/^\s*#+\s*/, "").replace(/[*_`]/g, "").trim()).find(Boolean);
+  if (!paragraph)
+    return "";
+  return paragraph.length > 160 ? `${paragraph.slice(0, 157)}…` : paragraph;
+}
+function parseArray(value) {
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string"))
+      return parsed;
+  } catch {}
+  return [];
+}
+function parsePage(filePath, section) {
+  const text = fs2.readFileSync(filePath, "utf8");
+  const match = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?([\s\S]*)$/);
+  if (!match)
+    throw new Error(`Missing YAML frontmatter: ${filePath}`);
+  const fields = new Map;
+  const arrays = new Map;
+  let activeArray;
+  for (const line of match[1].split(/\r?\n/)) {
+    const item = line.match(/^\s+-\s+(.*)$/);
+    if (item && activeArray) {
+      arrays.get(activeArray)?.push(item[1].replace(/^['"]|['"]$/g, ""));
+      continue;
+    }
+    const field = line.match(/^([a-zA-Z][\w-]*):\s*(.*)$/);
+    if (!field)
+      continue;
+    activeArray = undefined;
+    const [, key, raw] = field;
+    if (raw === "") {
+      activeArray = key;
+      arrays.set(key, []);
+    } else if (raw.startsWith("[")) {
+      arrays.set(key, parseArray(raw));
+    } else {
+      let value = raw;
+      try {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "string")
+          value = parsed;
+      } catch {
+        value = raw.replace(/^['"]|['"]$/g, "");
+      }
+      fields.set(key, value);
+    }
+  }
+  const relative = path2.relative(path2.dirname(path2.dirname(filePath)), filePath).split(path2.sep).join("/");
+  return {
+    section,
+    path: relative,
+    title: fields.get("title") ?? "",
+    status: fields.get("status") ?? "draft",
+    tags: arrays.get("tags") ?? [],
+    created: fields.get("created") ?? "",
+    updated: fields.get("updated") ?? "",
+    sources: arrays.get("sources") ?? [],
+    related: arrays.get("related") ?? [],
+    body: match[2].trim()
+  };
+}
+
+// core/cache.ts
+var PAGE_CACHE = new Map;
+function stampOf(stat) {
+  const nanoseconds = stat.mtimeNs;
+  return `${stat.mtimeMs}:${stat.size}:${nanoseconds ?? 0}`;
+}
+function readPageCached(filePath, section) {
+  const stamp = stampOf(fs3.statSync(filePath));
+  const hit = PAGE_CACHE.get(filePath);
+  if (hit && hit.stamp === stamp)
+    return hit.page;
+  const page = parsePage(filePath, section);
+  PAGE_CACHE.set(filePath, { stamp, page });
+  return page;
+}
+function invalidatePageCache(filePath) {
+  PAGE_CACHE.delete(filePath);
+}
+
+// core/wiki-index.ts
+import fs4 from "node:fs";
+import path3 from "node:path";
+var INDEX_FILE = ".index.json";
+var INDEX_VERSION = 1;
+var PAGE_KEY = /^([a-z0-9]+(?:-[a-z0-9]+)*)\/([^/\\]+)\.md$/;
+var STATES = new Map;
+var PERSIST_DEBOUNCE_MS = 100;
+var tempFileSequence = 0;
+var PENDING_WRITES = new Map;
+function withoutMd(ref) {
+  return ref.replace(/^\.\//, "").replace(/\.md$/, "");
+}
+function sectionDirectory(config, sectionId) {
+  const resolved = path3.resolve(config.directory, sectionId);
+  if (resolved !== config.directory && !resolved.startsWith(`${config.directory}${path3.sep}`)) {
+    throw new Error("Wiki path escapes the configured wiki root.");
+  }
+  return resolved;
+}
+function buildEntry(page, stamp) {
+  const bodyTokens = tokens(page.body);
+  const bodyTf = {};
+  for (const token of bodyTokens)
+    bodyTf[token] = (bodyTf[token] ?? 0) + 1;
+  return {
+    section: page.section,
+    title: page.title,
+    status: page.status,
+    tags: page.tags,
+    created: page.created,
+    updated: page.updated,
+    sources: page.sources,
+    related: page.related,
+    links: extractLinks(page.body),
+    titleTokens: tokens(page.title),
+    tagTokens: tokens(page.tags.join(" ")),
+    bodyTf,
+    bodyLength: bodyTokens.length,
+    abstract: abstractOf(page.body),
+    stamp
+  };
+}
+function isPageIndexEntry(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return false;
+  const entry = value;
+  const strings = (list) => Array.isArray(list) && list.every((item) => typeof item === "string");
+  return typeof entry.section === "string" && typeof entry.title === "string" && typeof entry.status === "string" && strings(entry.tags) && typeof entry.created === "string" && typeof entry.updated === "string" && strings(entry.sources) && strings(entry.related) && strings(entry.links) && Array.isArray(entry.titleTokens) && Array.isArray(entry.tagTokens) && entry.bodyTf !== null && typeof entry.bodyTf === "object" && Object.values(entry.bodyTf).every((count) => typeof count === "number") && typeof entry.bodyLength === "number" && typeof entry.abstract === "string" && typeof entry.stamp === "string";
+}
+function loadIndex(config) {
+  const file = path3.join(config.directory, INDEX_FILE);
+  if (!fs4.existsSync(file))
+    return { version: INDEX_VERSION, generated: "", pages: {} };
+  try {
+    const parsed = JSON.parse(fs4.readFileSync(file, "utf8"));
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || parsed.version !== INDEX_VERSION || typeof parsed.pages !== "object" || parsed.pages === null) {
+      return { version: INDEX_VERSION, generated: "", pages: {} };
+    }
+    const pages = {};
+    for (const [key, value] of Object.entries(parsed.pages)) {
+      const match = key.match(PAGE_KEY);
+      if (!match || !isPageIndexEntry(value) || value.section !== match[1])
+        continue;
+      pages[key] = value;
+    }
+    return { version: INDEX_VERSION, generated: parsed.generated ?? "", pages };
+  } catch {
+    return { version: INDEX_VERSION, generated: "", pages: {} };
+  }
+}
+function persist(config, index) {
+  fs4.mkdirSync(config.directory, { recursive: true });
+  const destination = path3.join(config.directory, INDEX_FILE);
+  const temporary = `${destination}.tmp-${process.pid}-${++tempFileSequence}`;
+  try {
+    fs4.writeFileSync(temporary, JSON.stringify(index), "utf8");
+    fs4.renameSync(temporary, destination);
+  } catch (error) {
+    try {
+      fs4.rmSync(temporary, { force: true });
+    } catch {}
+    throw error;
+  }
+}
+function schedulePersist(config, state) {
+  const previous = PENDING_WRITES.get(config.directory);
+  if (previous)
+    clearTimeout(previous.timer);
+  const timer = setTimeout(() => {
+    PENDING_WRITES.delete(config.directory);
+    try {
+      persist(config, state.index);
+    } catch (error) {
+      console.error(`decisiontrail: failed to persist wiki index at ${config.directory}`, error);
+    }
+  }, PERSIST_DEBOUNCE_MS);
+  timer.unref?.();
+  PENDING_WRITES.set(config.directory, { config, state, timer });
+}
+function flushWikiIndexPersistence(config) {
+  const pending = PENDING_WRITES.get(config.directory);
+  if (!pending)
+    return;
+  clearTimeout(pending.timer);
+  PENDING_WRITES.delete(config.directory);
+  persist(pending.config, pending.state.index);
+}
+function rebuildRuntime(config, state) {
+  const entries = [];
+  for (const [pagePath, entry] of Object.entries(state.index.pages)) {
+    entries.push({
+      path: pagePath,
+      file: path3.join(config.directory, pagePath),
+      entry,
+      titleSet: new Set(entry.titleTokens),
+      tagSet: new Set(entry.tagTokens)
+    });
+  }
+  entries.sort((left, right) => left.path.localeCompare(right.path));
+  state.entries = entries;
+  const inbound = new Map;
+  for (const { path: pagePath, entry } of entries) {
+    for (const link of entry.links) {
+      const target = withoutMd(link);
+      const sources = inbound.get(target) ?? new Set;
+      sources.add(withoutMd(pagePath));
+      inbound.set(target, sources);
+    }
+  }
+  state.inbound = inbound;
+}
+function refresh(config, state) {
+  const seen = new Set;
+  const errors = [];
+  let dirty = false;
+  for (const section of config.sections) {
+    const directory = sectionDirectory(config, section.id);
+    if (!fs4.existsSync(directory))
+      continue;
+    for (const item of fs4.readdirSync(directory, { withFileTypes: true })) {
+      if (!item.isFile() || !item.name.endsWith(".md") || item.name === "index.md")
+        continue;
+      const pagePath = `${section.id}/${item.name}`;
+      seen.add(pagePath);
+      const absolute = path3.join(directory, item.name);
+      let stamp;
+      try {
+        stamp = stampOf(fs4.statSync(absolute));
+      } catch {
+        continue;
+      }
+      if (state.index.pages[pagePath]?.stamp === stamp)
+        continue;
+      try {
+        state.index.pages[pagePath] = buildEntry(readPageCached(absolute, section.id), stamp);
+        dirty = true;
+      } catch (error) {
+        errors.push({ path: pagePath, error: error instanceof Error ? error.message : String(error) });
+        if (state.index.pages[pagePath]) {
+          delete state.index.pages[pagePath];
+          dirty = true;
+        }
+      }
+    }
+  }
+  for (const pagePath of Object.keys(state.index.pages)) {
+    if (!seen.has(pagePath)) {
+      delete state.index.pages[pagePath];
+      dirty = true;
+    }
+  }
+  state.errors = errors;
+  if (dirty) {
+    state.index.generated = new Date().toISOString();
+    schedulePersist(config, state);
+  }
+  rebuildRuntime(config, state);
+}
+function getWikiIndex(config) {
+  let state = STATES.get(config.directory);
+  if (!state) {
+    state = { index: loadIndex(config), entries: [], errors: [], inbound: new Map };
+    STATES.set(config.directory, state);
+  }
+  refresh(config, state);
+  return state;
+}
+
+// core/store.ts
+function slugify(value) {
+  const slug = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!slug)
+    throw new Error("Title does not produce a valid filename slug.");
+  return slug;
+}
+function quote(value) {
+  return JSON.stringify(value);
+}
+function serializePage(page) {
+  const array = (name, values) => values.length ? `${name}: ${JSON.stringify(values)}` : null;
+  return [
+    "---",
+    `title: ${quote(page.title)}`,
+    `type: ${quote(page.section)}`,
+    `status: ${quote(page.status)}`,
+    array("tags", page.tags),
+    `created: ${quote(page.created)}`,
+    `updated: ${quote(page.updated)}`,
+    array("sources", page.sources),
+    array("related", page.related),
+    "---",
+    "",
+    page.body.trim(),
+    ""
+  ].filter((line) => line !== null).join(`
+`);
+}
+function safePath(config, relative) {
+  const resolved = path4.resolve(config.directory, relative);
+  if (resolved !== config.directory && !resolved.startsWith(`${config.directory}${path4.sep}`)) {
+    throw new Error("Wiki path escapes the configured wiki root.");
+  }
+  return resolved;
+}
+function listPages(config, sectionId) {
+  const sections = sectionId ? config.sections.filter((section) => section.id === sectionId) : config.sections;
+  return sections.flatMap((section) => {
+    const directory = safePath(config, section.id);
+    if (!fs5.existsSync(directory))
+      return [];
+    return fs5.readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== "index.md").map((entry) => readPageCached(path4.join(directory, entry.name), section.id)).sort((left, right) => left.path.localeCompare(right.path));
+  });
+}
+function sectionIndex(config, sectionId) {
+  const pages = listPages(config, sectionId);
+  const rows = pages.map((page) => `| [${page.title}](./${path4.basename(page.path)}) | ${page.status} | ${page.updated} | ${abstractOf(page.body)} |`);
+  return [
+    "<!-- generated by decisiontrail -->",
+    `# ${config.sections.find((section) => section.id === sectionId)?.title ?? sectionId}`,
+    "",
+    "| Page | Status | Updated | Summary |",
+    "| --- | --- | --- | --- |",
+    ...rows.length ? rows : ["| No pages yet | | | |"],
+    ""
+  ].join(`
+`);
+}
+function rootIndex(config) {
+  const indexedPages = getWikiIndex(config).entries.map(({ path: pagePath, entry }) => ({
+    path: pagePath,
+    title: entry.title,
+    updated: entry.updated
+  }));
+  const sections = config.sections.map((section) => ({
+    section,
+    pages: indexedPages.filter((page) => page.path.startsWith(`${section.id}/`))
+  }));
+  const newest = sections.flatMap(({ pages }) => pages).sort((left, right) => right.updated.localeCompare(left.updated)).slice(0, 10);
+  return [
+    "<!-- generated by decisiontrail -->",
+    "# Project Wiki",
+    "",
+    ...sections.flatMap(({ section, pages }) => [
+      `- [${section.title}](./${section.id}/index.md) — ${pages.length} page${pages.length === 1 ? "" : "s"}${section.hint ? `: ${section.hint}` : ""}`
+    ]),
+    "",
+    "## Recently updated",
+    "",
+    ...newest.length ? newest.map((page) => `- [${page.title}](./${page.path}) — ${page.updated}`) : ["- No pages yet."],
+    ""
+  ].join(`
+`);
+}
+function regenerateIndexes(config, sectionId) {
+  fs5.mkdirSync(config.directory, { recursive: true });
+  const sections = sectionId ? config.sections.filter((section) => section.id === sectionId) : config.sections;
+  for (const section of sections) {
+    const directory = safePath(config, section.id);
+    fs5.mkdirSync(directory, { recursive: true });
+    fs5.writeFileSync(path4.join(directory, "index.md"), sectionIndex(config, section.id), "utf8");
+  }
+  fs5.writeFileSync(path4.join(config.directory, "index.md"), rootIndex(config), "utf8");
+}
+function readPage(config, ref) {
+  const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "");
+  const relative = normalized.endsWith(".md") ? normalized : `${normalized}.md`;
+  const filePath = safePath(config, relative);
+  const section = relative.split("/")[0];
+  if (!config.sections.some((entry) => entry.id === section))
+    throw new Error(`Unknown wiki section "${section}".`);
+  if (path4.basename(filePath) === "index.md" || !fs5.existsSync(filePath))
+    throw new Error(`Wiki page not found: ${relative}`);
+  return readPageCached(filePath, section);
+}
+function validStatus(section, status) {
+  const accepted = section === "adr" ? ["proposed", "accepted", "superseded"] : ["draft", "stable"];
+  const result = status ?? (section === "adr" ? "proposed" : "draft");
+  if (!accepted.includes(result))
+    throw new Error(`Invalid status "${result}" for ${section}; use ${accepted.join(", ")}.`);
+  return result;
+}
+function writePage(config, input) {
+  const section = config.sections.find((entry) => entry.id === input.section);
+  if (!section)
+    throw new Error(`Unknown wiki section "${input.section}".`);
+  if (!input.title.trim() || !input.body.trim())
+    throw new Error("title and body must be non-empty.");
+  const mode = input.mode ?? "create";
+  if (!["create", "overwrite", "append"].includes(mode))
+    throw new Error(`Unknown write mode "${mode}".`);
+  const today = new Date().toISOString().slice(0, 10);
+  const pages = listPages(config, section.id);
+  let slug = input.slug ? slugify(input.slug) : slugify(input.title);
+  if (section.id === "adr" && !/^\d{4}-/.test(slug)) {
+    const max = pages.reduce((highest, page) => {
+      const number = Number(path4.basename(page.path).match(/^(\d{4})-/)?.[1] ?? 0);
+      return Math.max(highest, number);
+    }, 0);
+    slug = `${String(max + 1).padStart(4, "0")}-${slug}`;
+  }
+  const relative = `${section.id}/${slug}.md`;
+  const filePath = safePath(config, relative);
+  const exists = fs5.existsSync(filePath);
+  if (mode === "create" && exists)
+    throw new Error(`Page already exists: ${relative}; use overwrite or append explicitly.`);
+  if (mode !== "create" && !exists)
+    throw new Error(`Cannot ${mode} missing page: ${relative}.`);
+  const existing = exists ? readPageCached(filePath, section.id) : undefined;
+  const body = mode === "append" && existing ? `${existing.body}
+
+${input.body.trim()}` : input.body.trim();
+  const page = {
+    section: section.id,
+    path: relative,
+    title: mode === "append" && existing ? existing.title : input.title.trim(),
+    status: validStatus(section.id, input.status ?? existing?.status),
+    tags: [...new Set([...mode === "append" ? existing?.tags ?? [] : [], ...input.tags ?? []])],
+    created: existing?.created ?? today,
+    updated: today,
+    sources: [...new Set([...mode === "append" ? existing?.sources ?? [] : [], ...input.sources ?? []])],
+    related: [...new Set([...mode === "append" ? existing?.related ?? [] : [], ...input.related ?? []])],
+    body
+  };
+  fs5.mkdirSync(path4.dirname(filePath), { recursive: true });
+  fs5.writeFileSync(filePath, serializePage(page), "utf8");
+  invalidatePageCache(filePath);
+  regenerateIndexes(config, section.id);
+  return { path: relative, mode };
+}
+function deletePages(config, refs) {
+  if (!Array.isArray(refs) || refs.length === 0)
+    throw new Error("refs must be a non-empty array of wiki-relative paths.");
+  const deleted = [];
+  const missing = [];
+  const seen = new Set;
+  for (const ref of refs) {
+    if (typeof ref !== "string" || ref.trim() === "")
+      throw new Error("Every ref must be a non-empty wiki-relative path.");
+    const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.md$/, "");
+    if (seen.has(normalized))
+      continue;
+    seen.add(normalized);
+    const filePath = safePath(config, `${normalized}.md`);
+    const section = normalized.split("/")[0];
+    if (!config.sections.some((entry) => entry.id === section) || path4.basename(filePath) === "index.md" || !fs5.existsSync(filePath)) {
+      missing.push(normalized);
+      continue;
+    }
+    fs5.rmSync(filePath);
+    invalidatePageCache(filePath);
+    deleted.push(normalized);
+  }
+  if (deleted.length)
+    regenerateIndexes(config);
+  return { deleted, missing };
+}
+function auditWiki(config) {
+  const state = getWikiIndex(config);
+  const issues = [];
+  for (const error of state.errors) {
+    issues.push({ kind: "invalid-frontmatter", path: error.path, detail: error.error });
+  }
+  const pages = [];
+  for (const { file, entry } of state.entries) {
+    try {
+      pages.push(readPageCached(file, entry.section));
+    } catch {}
+  }
+  const titles = new Map;
+  const pagePaths = new Set(pages.map((page) => withoutMd(page.path)));
+  for (const page of pages) {
+    if (!page.title)
+      issues.push({ kind: "missing-title", path: page.path, detail: "Frontmatter title is empty." });
+    if (!page.created || !page.updated)
+      issues.push({ kind: "missing-date", path: page.path, detail: "created or updated date is missing." });
+    const titleKey = normalize(page.title).trim();
+    const previous = titles.get(titleKey);
+    if (previous)
+      issues.push({ kind: "duplicate-title", path: page.path, detail: `Same normalized title as ${previous}.` });
+    else
+      titles.set(titleKey, page.path);
+  }
+  for (const { path: pagePath, entry } of state.entries) {
+    for (const link of entry.links) {
+      if (!pagePaths.has(link))
+        issues.push({ kind: "broken-link", path: pagePath, detail: `Unresolved wiki link [[${link}]].` });
+    }
+  }
+  const orphans = pages.filter((page) => (state.inbound.get(withoutMd(page.path))?.size ?? 0) === 0).map((page) => withoutMd(page.path));
+  const nearDuplicates = [];
+  for (let leftIndex = 0;leftIndex < pages.length; leftIndex += 1) {
+    for (let rightIndex = leftIndex + 1;rightIndex < pages.length; rightIndex += 1) {
+      const left = new Set(`${pages[leftIndex].title} ${pages[leftIndex].body}`.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+      const right = new Set(`${pages[rightIndex].title} ${pages[rightIndex].body}`.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+      const intersection = [...left].filter((token) => right.has(token)).length;
+      const union = new Set([...left, ...right]).size;
+      const similarity = union ? intersection / union : 0;
+      if (similarity >= 0.72)
+        nearDuplicates.push({ left: pages[leftIndex].path, right: pages[rightIndex].path, similarity: Number(similarity.toFixed(2)) });
+    }
+  }
+  const indexDrift = [];
+  for (const section of config.sections) {
+    const filePath = safePath(config, `${section.id}/index.md`);
+    let expected = "";
+    try {
+      expected = sectionIndex(config, section.id);
+    } catch {
+      indexDrift.push(`${section.id}/index.md`);
+      continue;
+    }
+    if (!fs5.existsSync(filePath) || fs5.readFileSync(filePath, "utf8") !== expected) {
+      indexDrift.push(`${section.id}/index.md`);
+    }
+  }
+  const rootIndexPath = path4.join(config.directory, "index.md");
+  let expectedRootIndex = "";
+  try {
+    expectedRootIndex = rootIndex(config);
+  } catch {
+    indexDrift.push("index.md");
+  }
+  if (!indexDrift.includes("index.md") && (!fs5.existsSync(rootIndexPath) || fs5.readFileSync(rootIndexPath, "utf8") !== expectedRootIndex)) {
+    indexDrift.push("index.md");
+  }
+  const mergeCandidates = nearDuplicates.filter((candidate) => candidate.similarity >= 0.85).map((candidate) => ({
+    left: candidate.left,
+    right: candidate.right,
+    similarity: candidate.similarity,
+    suggestion: `High content overlap — consider merging ${candidate.left} into ${candidate.right}.`
+  }));
+  return { pageCount: pages.length, issues, orphans, nearDuplicates, mergeCandidates, indexDrift };
+}
+function statusSummary(config) {
+  const pages = [];
+  const invalidPages = [];
+  const counts = new Map;
+  for (const section of config.sections) {
+    const directory = safePath(config, section.id);
+    if (!fs5.existsSync(directory)) {
+      counts.set(section.id, 0);
+      continue;
+    }
+    const files = fs5.readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== "index.md");
+    counts.set(section.id, files.length);
+    for (const file of files) {
+      const filePath = path4.join(directory, file.name);
+      try {
+        pages.push(readPageCached(filePath, section.id));
+      } catch (error) {
+        invalidPages.push({
+          path: `${section.id}/${file.name}`,
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
+  }
+  return {
+    root: config.directory,
+    sections: config.sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      count: counts.get(section.id) ?? 0
+    })),
+    pageCount: [...counts.values()].reduce((total, count) => total + count, 0),
+    invalidPages,
+    newest: pages.sort((left, right) => right.updated.localeCompare(left.updated)).slice(0, 5).map(({ path: pagePath, title, updated }) => ({ path: pagePath, title, updated }))
+  };
+}
+// core/search.ts
+var GRAPH_BOOST = 1.15;
+var GRAPH_TOP = 10;
+function snippetFor(body, terms) {
+  const lines = body.split(/\r?\n/);
+  const relevant = lines.map((line, index) => ({ line, index, hits: terms.filter((term) => normalize(line).includes(term)).length })).filter((line) => line.hits > 0).sort((left, right) => right.hits - left.hits || left.index - right.index).slice(0, 3).sort((left, right) => left.index - right.index);
+  return relevant.map(({ line }) => line.trim()).join(" … ").slice(0, 420);
+}
+function searchWiki(config, options) {
+  const terms = [...new Set(tokens(options.query))];
+  if (!terms.length)
+    return [];
+  const state = getWikiIndex(config);
+  const scoped = options.section ? state.entries.filter((item) => item.entry.section === options.section) : state.entries;
+  if (!scoped.length)
+    return [];
+  const phrase = normalize(options.query).trim();
+  const documentFrequency = new Map;
+  for (const term of terms) {
+    let count = 0;
+    for (const { entry, titleSet, tagSet } of scoped) {
+      if ((entry.bodyTf[term] ?? 0) > 0 || titleSet.has(term) || tagSet.has(term))
+        count += 1;
+    }
+    documentFrequency.set(term, count);
+  }
+  let hits = scoped.map(({ path, file, entry, titleSet, tagSet }) => {
+    let score = 0;
+    const matched = [];
+    for (const term of terms) {
+      const tf = entry.bodyTf[term] ?? 0;
+      const df = documentFrequency.get(term) ?? 0;
+      const idf = Math.log(1 + scoped.length / (1 + df));
+      const termScore = tf * idf + (titleSet.has(term) ? 5 : 0) + (tagSet.has(term) ? 4 : 0);
+      if (termScore > 0)
+        matched.push(term);
+      score += termScore;
+    }
+    if (phrase && normalize(entry.title).includes(phrase))
+      score *= 8;
+    else if (terms.some((term) => titleSet.has(term)))
+      score *= 2;
+    return { path, file, entry, score, matched };
+  }).filter((hit) => hit.score > 0).sort((left, right) => right.score - left.score || left.path.localeCompare(right.path));
+  const neighbours = new Set;
+  for (const hit of hits.slice(0, GRAPH_TOP)) {
+    for (const target of hit.entry.links)
+      neighbours.add(withoutMd(target));
+    for (const target of hit.entry.related)
+      neighbours.add(withoutMd(target));
+  }
+  if (neighbours.size) {
+    hits = hits.map((hit) => neighbours.has(withoutMd(hit.path)) ? { ...hit, score: hit.score * GRAPH_BOOST } : hit).sort((left, right) => right.score - left.score || left.path.localeCompare(right.path));
+  }
+  const limit = Math.max(1, Math.min(options.limit ?? 8, 50));
+  return hits.slice(0, Math.max(limit * 4, 24)).map((hit) => {
+    let page;
+    try {
+      page = readPageCached(hit.file, hit.entry.section);
+    } catch {
+      page = undefined;
+    }
+    let score = hit.score;
+    if (page && phrase && normalize(page.body).includes(phrase))
+      score += 3;
+    const linkedBy = [...state.inbound.get(withoutMd(hit.path)) ?? []].slice(0, 5);
+    return {
+      path: hit.path,
+      title: hit.entry.title,
+      status: hit.entry.status,
+      score: Number(score.toFixed(3)),
+      matchedTerms: hit.matched,
+      snippet: page ? snippetFor(page.body, terms) : "",
+      ...linkedBy.length ? { linkedBy } : {}
+    };
+  }).sort((left, right) => Number(right.score) - Number(left.score) || String(left.path).localeCompare(String(right.path))).slice(0, limit);
+}
+// adapters/claude/src/installer.ts
+import { spawnSync } from "node:child_process";
+import fs6 from "node:fs";
+import os from "node:os";
+import path5 from "node:path";
+var SKILL_NAMES = {
+  "feedback-policy": "decisiontrail-feedback-policy",
+  "wiki-classify": "decisiontrail-wiki-classify"
+};
+function filesIn(directory) {
+  return fs6.readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name)).flatMap((entry) => {
+    const full = path5.join(directory, entry.name);
+    return entry.isDirectory() ? filesIn(full) : [full];
+  });
+}
+function renameSkillReferences(content) {
+  let output = content;
+  for (const [from, to] of Object.entries(SKILL_NAMES)) {
+    output = output.replaceAll(from, to);
+  }
+  return output;
+}
+function renameSkillFrontmatter(content, name) {
+  const match = content.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?[\s\S]*)$/);
+  if (!match)
+    throw new Error(`Claude skill is missing YAML frontmatter: ${name}`);
+  const frontmatter = match[2].replace(/^name:\s*.*$/m, `name: ${name}`);
+  return `${match[1]}${frontmatter}${match[3]}`;
+}
+function planClaudeAssets(packageRoot, homeDirectory = os.homedir()) {
+  const sourceRoot = path5.join(packageRoot, "adapters", "claude");
+  const groups = [
+    { source: "agents", destination: "agents", prefix: "decisiontrail-" },
+    { source: "commands", destination: "commands", prefix: "" },
+    { source: "skills", destination: "skills", prefix: "decisiontrail-" }
+  ];
+  const plan = [];
+  for (const group of groups) {
+    const sourceDirectory = path5.join(sourceRoot, group.source);
+    if (!fs6.existsSync(sourceDirectory)) {
+      throw new Error(`Claude adapter files are missing: ${sourceDirectory}; run npm run build.`);
+    }
+    for (const source of filesIn(sourceDirectory)) {
+      const relative = path5.relative(sourceDirectory, source);
+      const firstPart = relative.split(path5.sep)[0];
+      const skillName = group.source === "skills" && firstPart ? SKILL_NAMES[firstPart] : undefined;
+      if (group.source === "skills" && !skillName) {
+        throw new Error(`Unsupported Claude skill: ${firstPart}`);
+      }
+      const destinationRelative = group.source === "skills" && firstPart ? path5.join(skillName, ...relative.split(path5.sep).slice(1)) : group.prefix && !path5.basename(relative).startsWith(group.prefix) ? path5.join(group.prefix + relative) : relative;
+      let content = fs6.readFileSync(source, "utf8");
+      content = renameSkillReferences(content);
+      if (group.source === "skills" && path5.basename(source) === "SKILL.md") {
+        content = renameSkillFrontmatter(content, skillName);
+      }
+      plan.push({
+        path: path5.join(homeDirectory, ".claude", group.destination, destinationRelative),
+        content
+      });
+    }
+  }
+  return plan;
+}
+function conflictingFiles(plan) {
+  return plan.flatMap(({ path: destination, content }) => {
+    if (!fs6.existsSync(destination))
+      return [];
+    try {
+      return fs6.readFileSync(destination, "utf8") === content ? [] : [destination];
+    } catch {
+      return [destination];
+    }
+  });
+}
+function installClaudeAssets(plan) {
+  const conflicts = conflictingFiles(plan);
+  if (conflicts.length) {
+    throw new Error(`Refusing to overwrite existing Claude files:
+${conflicts.join(`
+`)}`);
+  }
+  const installed = [];
+  const skipped = [];
+  try {
+    for (const { path: destination, content } of plan) {
+      if (fs6.existsSync(destination)) {
+        skipped.push(destination);
+        continue;
+      }
+      fs6.mkdirSync(path5.dirname(destination), { recursive: true, mode: 448 });
+      fs6.writeFileSync(destination, content, { encoding: "utf8", flag: "wx", mode: 384 });
+      installed.push(destination);
+    }
+  } catch (error) {
+    for (const destination of installed.reverse())
+      fs6.rmSync(destination, { force: true });
+    throw error;
+  }
+  return { installed, skipped };
+}
+function repositorySpec(packageRoot) {
+  const manifest = JSON.parse(fs6.readFileSync(path5.join(packageRoot, "package.json"), "utf8"));
+  const repository = typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url;
+  if (!repository?.startsWith("git+")) {
+    throw new Error('package.json must define a Git repository URL to use "install".');
+  }
+  return repository.includes("#") ? repository : `${repository}#main`;
+}
+function run(command, args) {
+  const result = spawnSync(command, args, { stdio: "inherit" });
+  if (result.error)
+    throw new Error(`Could not run ${command}: ${result.error.message}`);
+  if (result.status !== 0) {
+    throw new Error(`${command} exited with status ${result.status ?? "unknown"}.`);
+  }
+}
+function installTarget(target, packageRoot, options = {}) {
+  if (target !== "claude" && target !== "opencode") {
+    throw new Error("Usage: decisiontrail install <opencode|claude> [--dry-run].");
+  }
+  const dryRun = options.dryRun ?? false;
+  const runCommand = options.runCommand ?? run;
+  const source = repositorySpec(packageRoot);
+  if (target === "opencode") {
+    const command = ["plugin", "add", source];
+    if (dryRun)
+      return [`Would run: opencode ${command.join(" ")}`];
+    runCommand("opencode", command);
+    return ["OpenCode plugin installed."];
+  }
+  const plan = planClaudeAssets(packageRoot);
+  const conflicts = conflictingFiles(plan);
+  if (conflicts.length) {
+    throw new Error(`Refusing to overwrite existing Claude files:
+${conflicts.join(`
+`)}`);
+  }
+  if (dryRun) {
+    return [
+      `Would run: npm install --global ${source}`,
+      `Would install ${plan.length} Claude files under ${path5.join(os.homedir(), ".claude")}.`
+    ];
+  }
+  runCommand("npm", ["install", "--global", source]);
+  const result = installClaudeAssets(plan);
+  return [
+    `Claude CLI installed globally from ${source}.`,
+    `Installed ${result.installed.length} Claude files; skipped ${result.skipped.length} identical files.`
+  ];
+}
+
+// adapters/claude/src/cli.ts
+var PACKAGE_ROOT = path6.resolve(path6.dirname(fileURLToPath(import.meta.url)), "../../..");
+var USAGE = `usage: decisiontrail <command> [options]
+
+install <opencode|claude> [--dry-run]
+status
+  search <query> [--section id] [--limit n]
+  read <section/slug | section/slug.md>
+  list [--section id] [--tag t] [--status s] [--limit n]
+  write --section id --title "t" [--mode create|overwrite|append] [--status s]
+        [--tags a,b] [--sources a,b] [--related a,b] [--slug s]    body on stdin
+  index [--section id]
+  delete <path.md> [more paths...]
+  audit`;
+
+class UsageError extends Error {
+}
+function parseArgs(argv) {
+  const positional = [];
+  const flags = new Map;
+  for (let index = 0;index < argv.length; index++) {
+    const arg = argv[index];
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--"))
+      throw new UsageError(`option ${arg} needs a value.`);
+    flags.set(arg.slice(2), value);
+    index++;
+  }
+  return { positional, flags };
+}
+function list(value) {
+  return value === undefined ? undefined : value.split(",").map((item) => item.trim()).filter(Boolean);
+}
+function required(flags, key) {
+  const value = flags.get(key);
+  if (!value)
+    throw new UsageError(`--${key} is required.`);
+  return value;
+}
+function readStdin() {
+  if (process.stdin.isTTY)
+    throw new UsageError("write expects the page body on stdin (heredoc or pipe).");
+  const body = fs7.readFileSync(0, "utf8");
+  if (body.trim() === "")
+    throw new UsageError("write got an empty body on stdin.");
+  return body;
+}
+function json(value) {
+  return JSON.stringify(value);
+}
+function pageLine(page) {
+  const tags = page.tags.length ? ` [${page.tags.join(",")}]` : "";
+  return `${page.path} | ${page.status} | ${page.title}${tags}`;
+}
+function install(args) {
+  const [target, ...flags] = args;
+  const unknown = flags.find((flag) => flag !== "--dry-run");
+  if (unknown)
+    throw new UsageError(`unknown install option "${unknown}".`);
+  for (const line of installTarget(target, PACKAGE_ROOT, {
+    dryRun: flags.includes("--dry-run")
+  })) {
+    console.log(line);
+  }
+}
+function run2(config, command, positional, flags) {
+  switch (command) {
+    case "status":
+      return json(statusSummary(config));
+    case "search": {
+      const query = positional.join(" ");
+      if (!query)
+        throw new UsageError("search needs a query.");
+      const limit = flags.get("limit");
+      return searchWiki(config, {
+        query,
+        section: flags.get("section"),
+        limit: limit === undefined ? undefined : Number(limit)
+      }).map((hit) => json(hit)).join(`
+`);
+    }
+    case "read": {
+      if (!positional[0])
+        throw new UsageError("read needs a section/slug reference.");
+      const page = readPage(config, positional[0]);
+      return `${pageLine(page)}
+
+${page.body}`;
+    }
+    case "list": {
+      const limit = Math.max(1, Math.min(Number(flags.get("limit") ?? 100), 100));
+      const tag = flags.get("tag");
+      const status = flags.get("status");
+      return listPages(config, flags.get("section")).filter((page) => tag === undefined || page.tags.includes(tag)).filter((page) => status === undefined || page.status === status).slice(0, limit).map(({ body: _body, ...page }) => pageLine(page)).join(`
+`);
+    }
+    case "write": {
+      const result = writePage(config, {
+        section: required(flags, "section"),
+        title: required(flags, "title"),
+        body: readStdin(),
+        mode: flags.get("mode"),
+        status: flags.get("status"),
+        tags: list(flags.get("tags")),
+        sources: list(flags.get("sources")),
+        related: list(flags.get("related")),
+        slug: flags.get("slug")
+      });
+      return json(result);
+    }
+    case "index": {
+      const section = flags.get("section");
+      regenerateIndexes(config, section);
+      return json({ regenerated: section ?? "all", root: config.directory });
+    }
+    case "delete": {
+      if (positional.length === 0)
+        throw new UsageError("delete needs at least one wiki-relative path.");
+      return json(deletePages(config, positional));
+    }
+    case "audit":
+      return json(auditWiki(config));
+    default:
+      throw new UsageError(`unknown command "${command}".`);
+  }
+}
+function main() {
+  const [command, ...rest] = process.argv.slice(2);
+  if (!command || command === "help" || command === "--help") {
+    console.log(USAGE);
+    return;
+  }
+  let config;
+  try {
+    if (command === "install") {
+      install(rest);
+      return;
+    }
+    const { positional, flags } = parseArgs(rest);
+    config = resolveConfig(undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), path6.join(path6.dirname(fileURLToPath(import.meta.url)), "..", "config.json"));
+    const output = run2(config, command, positional, flags);
+    if (output)
+      console.log(output);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`decisiontrail: ${message}`);
+    if (error instanceof UsageError)
+      console.error(USAGE);
+    process.exitCode = 1;
+  } finally {
+    if (config)
+      flushWikiIndexPersistence(config);
+  }
+}
+main();

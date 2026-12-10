@@ -1,0 +1,13 @@
+{
+  "name": "decisiontrail",
+  "version": "0.1.0",
+  "description": "Project wiki capture, search, and audit for Claude Code, backed by a CLI",
+  "author": {
+    "name": "jm"
+  },
+  "keywords": [
+    "wiki",
+    "memory",
+    "docs"
+  ]
+}

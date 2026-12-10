@@ -1,0 +1,37 @@
+{
+  "name": "decisiontrail",
+  "version": "0.1.0",
+  "description": "Project wiki tools, agents, commands, and skills for OpenCode and Claude Code",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/boureaujm/decisiontrail.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./adapters/opencode/index.ts"
+  },
+  "bin": {
+    "decisiontrail": "adapters/claude/dist/cli.js"
+  },
+  "files": [
+    "core",
+    "shared",
+    "adapters",
+    "config.json",
+    "INSTALL.md"
+  ],
+  "scripts": {
+    "build": "bun run scripts/build-claude.ts",
+    "prepack": "npm run build",
+    "check": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.0.18"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "bun": "^1.4.2",
+    "typescript": "^5.8.3"
+  }
+}

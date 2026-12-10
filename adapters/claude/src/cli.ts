@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+// Claude Code entry point: one CLI for the wiki tools, called through Bash.
+// Shares the core in ../../src with the OpenCode plugin; only the surface differs.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  auditWiki,
+  deletePages,
+  flushWikiIndexPersistence,
+  listPages,
+  readPage,
+  regenerateIndexes,
+  resolveConfig,
+  searchWiki,
+  statusSummary,
+  writePage,
+  type WikiConfig,
+  type WriteMode,
+} from "../../../core/index";
+import { installTarget } from "./installer";
+
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+
+const USAGE = `usage: decisiontrail <command> [options]
+
+install <opencode|claude> [--dry-run]
+status
+  search <query> [--section id] [--limit n]
+  read <section/slug | section/slug.md>
+  list [--section id] [--tag t] [--status s] [--limit n]
+  write --section id --title "t" [--mode create|overwrite|append] [--status s]
+        [--tags a,b] [--sources a,b] [--related a,b] [--slug s]    body on stdin
+  index [--section id]
+  delete <path.md> [more paths...]
+  audit`;
+
+class UsageError extends Error {}
+
+function parseArgs(argv: string[]): {
+  positional: string[];
+  flags: Map<string, string>;
+} {
+  const positional: string[] = [];
+  const flags = new Map<string, string>();
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--"))
+      throw new UsageError(`option ${arg} needs a value.`);
+    flags.set(arg.slice(2), value);
+    index++;
+  }
+  return { positional, flags };
+}
+
+function list(value: string | undefined): string[] | undefined {
+  return value === undefined
+    ? undefined
+    : value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+}
+
+function required(flags: Map<string, string>, key: string): string {
+  const value = flags.get(key);
+  if (!value) throw new UsageError(`--${key} is required.`);
+  return value;
+}
+
+function readStdin(): string {
+  if (process.stdin.isTTY)
+    throw new UsageError(
+      "write expects the page body on stdin (heredoc or pipe).",
+    );
+  const body = fs.readFileSync(0, "utf8");
+  if (body.trim() === "")
+    throw new UsageError("write got an empty body on stdin.");
+  return body;
+}
+
+function json(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+function pageLine(page: {
+  path: string;
+  status: string;
+  title: string;
+  tags: string[];
+}): string {
+  const tags = page.tags.length ? ` [${page.tags.join(",")}]` : "";
+  return `${page.path} | ${page.status} | ${page.title}${tags}`;
+}
+
+function install(args: string[]): void {
+  const [target, ...flags] = args;
+  const unknown = flags.find((flag) => flag !== "--dry-run");
+  if (unknown) throw new UsageError(`unknown install option "${unknown}".`);
+  for (const line of installTarget(target, PACKAGE_ROOT, {
+    dryRun: flags.includes("--dry-run"),
+  })) {
+    console.log(line);
+  }
+}
+
+function run(
+  config: WikiConfig,
+  command: string,
+  positional: string[],
+  flags: Map<string, string>,
+): string {
+  switch (command) {
+    case "status":
+      return json(statusSummary(config));
+
+    case "search": {
+      const query = positional.join(" ");
+      if (!query) throw new UsageError("search needs a query.");
+      const limit = flags.get("limit");
+      return searchWiki(config, {
+        query,
+        section: flags.get("section"),
+        limit: limit === undefined ? undefined : Number(limit),
+      })
+        .map((hit) => json(hit))
+        .join("\n");
+    }
+
+    case "read": {
+      if (!positional[0])
+        throw new UsageError("read needs a section/slug reference.");
+      const page = readPage(config, positional[0]);
+      return `${pageLine(page)}\n\n${page.body}`;
+    }
+
+    case "list": {
+      const limit = Math.max(
+        1,
+        Math.min(Number(flags.get("limit") ?? 100), 100),
+      );
+      const tag = flags.get("tag");
+      const status = flags.get("status");
+      return listPages(config, flags.get("section"))
+        .filter((page) => tag === undefined || page.tags.includes(tag))
+        .filter((page) => status === undefined || page.status === status)
+        .slice(0, limit)
+        .map(({ body: _body, ...page }) => pageLine(page))
+        .join("\n");
+    }
+
+    case "write": {
+      const result = writePage(config, {
+        section: required(flags, "section"),
+        title: required(flags, "title"),
+        body: readStdin(),
+        mode: flags.get("mode") as WriteMode | undefined,
+        status: flags.get("status") as never,
+        tags: list(flags.get("tags")),
+        sources: list(flags.get("sources")),
+        related: list(flags.get("related")),
+        slug: flags.get("slug"),
+      });
+      return json(result);
+    }
+
+    case "index": {
+      const section = flags.get("section");
+      regenerateIndexes(config, section);
+      return json({ regenerated: section ?? "all", root: config.directory });
+    }
+
+    case "delete": {
+      if (positional.length === 0)
+        throw new UsageError("delete needs at least one wiki-relative path.");
+      return json(deletePages(config, positional));
+    }
+
+    case "audit":
+      return json(auditWiki(config));
+
+    default:
+      throw new UsageError(`unknown command "${command}".`);
+  }
+}
+
+function main(): void {
+  const [command, ...rest] = process.argv.slice(2);
+  if (!command || command === "help" || command === "--help") {
+    console.log(USAGE);
+    return;
+  }
+
+  let config: WikiConfig | undefined;
+  try {
+    if (command === "install") {
+      install(rest);
+      return;
+    }
+    const { positional, flags } = parseArgs(rest);
+    // Claude Code runs the CLI from the project; CLAUDE_PROJECT_DIR is the authority when set.
+    // The reference config ships next to the built cli.js (one directory up from src/ or dist/).
+    config = resolveConfig(
+      undefined,
+      process.env.CLAUDE_PROJECT_DIR ?? process.cwd(),
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "config.json"),
+    );
+    const output = run(config, command, positional, flags);
+    if (output) console.log(output);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`decisiontrail: ${message}`);
+    if (error instanceof UsageError) console.error(USAGE);
+    process.exitCode = 1;
+  } finally {
+    // The index is persisted on a debounced timer; flush it or the process exits without writing.
+    if (config) flushWikiIndexPersistence(config);
+  }
+}
+
+main();

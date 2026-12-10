@@ -1,0 +1,11 @@
+{
+  "name": "decisiontrail",
+  "owner": { "name": "jm" },
+  "plugins": [
+    {
+      "name": "decisiontrail",
+      "source": "./",
+      "description": "Project wiki capture, search, and audit for Claude Code"
+    }
+  ]
+}

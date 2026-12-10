@@ -1,0 +1,10 @@
+{
+  "root": "./docs",
+  "dir": ".wiki",
+  "sections": [
+    { "id": "adr", "title": "ADRs", "hint": "Decisions with rationale and alternatives" },
+    { "id": "concepts", "title": "Concepts", "hint": "Durable explanations of how things work" },
+    { "id": "architecture", "title": "Architecture", "hint": "System shape, boundaries, and data flows" },
+    { "id": "feedback", "title": "Feedback", "hint": "Durable agent-behavior rules and personal preferences" }
+  ]
+}
