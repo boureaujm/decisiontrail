@@ -171,6 +171,19 @@ describe("writePage / readPage / listPages", () => {
     expect(readPage(config, "concepts/shared").body).toContain("second append")
   })
 
+  test("does not automatically remove an abandoned mutation lock", () => {
+    const config = tmp()
+    const lock = path.join(config.directory, ".decisiontrail.lock")
+    fs.mkdirSync(lock, { recursive: true })
+    fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: 0 }), "utf8")
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(lock, old, old)
+
+    expect(() => writePage(config, { section: "concepts", title: "Blocked", body: "content" })).toThrow(/Stale wiki mutation lock/)
+    expect(fs.existsSync(lock)).toBe(true)
+    fs.rmSync(lock, { recursive: true, force: true })
+  })
+
   test("evicts old parsed pages without returning stale content", () => {
     const config = tmp()
     const directory = path.join(config.directory, "concepts")

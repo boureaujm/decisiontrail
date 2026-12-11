@@ -67,7 +67,7 @@ function safePath(config: WikiConfig, relative: string): string {
 function lockIsStale(lockPath: string): boolean {
   const lockStat = fs.lstatSync(lockPath)
   if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) throw new Error("Invalid wiki mutation lock.")
-  if (Date.now() - lockStat.mtimeMs < LOCK_STALE_MS) return false
+  const age = Date.now() - lockStat.mtimeMs
 
   let owner: { pid?: unknown } = {}
   try {
@@ -77,12 +77,13 @@ function lockIsStale(lockPath: string): boolean {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error
   }
-  if (typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid < 1) return true
+  if (typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid < 1) return age >= LOCK_STALE_MS
   try {
     process.kill(owner.pid, 0)
     return false
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH"
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
+    return false
   }
 }
 
@@ -95,22 +96,20 @@ function withMutationLock<T>(config: WikiConfig, operation: () => T): T {
   for (;;) {
     try {
       fs.mkdirSync(lockPath)
-      try {
-        fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid }), { flag: "wx" })
-      } catch (error) {
-        fs.rmSync(lockPath, { recursive: true, force: true })
-        throw error
-      }
-      break
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-      if (lockIsStale(lockPath)) {
-        fs.rmSync(lockPath, { recursive: true, force: true })
-        continue
-      }
+      if (lockIsStale(lockPath)) throw new Error(`Stale wiki mutation lock at ${lockPath}; remove it before retrying.`)
       if (Date.now() >= deadline) throw new Error("Timed out waiting for wiki mutation lock.")
       Atomics.wait(LOCK_SLEEP, 0, 0, 10)
+      continue
     }
+    try {
+      fs.writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid }), { flag: "wx" })
+    } catch (error) {
+      fs.rmSync(lockPath, { recursive: true, force: true })
+      throw error
+    }
+    break
   }
 
   try {
