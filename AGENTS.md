@@ -27,6 +27,8 @@ npm run build   # generate Claude surface + build adapters/claude/dist/cli.js
 
 `prepack` runs `build`, so the published tarball always ships a fresh CLI. Tests use `bun:test`, fixtures in the OS tmpdir, and `resetWikiIndexCache()` to clear shared in-memory state.
 
+`package.json` overrides pin `glob`, `minimatch`, and `tar` to patched transitive versions required by `@opencode/plugin`; `tar@8.0.2` requires Node.js 22 or newer. Verify with `npm audit` before changing these overrides.
+
 ## Config resolution (how it stays multi-project)
 
 `resolveConfig(options, projectDirectory, referenceFile)` — the reference config path is passed explicitly by each adapter (the OpenCode adapter points at the repo-root `config.json`; the CLI points at `adapters/claude/config.json` next to its bundle). Layers, lowest precedence first, key-by-key:
