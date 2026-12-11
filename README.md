@@ -1,7 +1,7 @@
 # decisiontrail
 Project wiki plugin for OpenCode and Claude Code.
 
-See [INSTALL.md](INSTALL.md) for private-repository installation, project
+See [INSTALL.md](INSTALL.md) for npm installation, project
 guidance snippets, and JSON configuration.
 
 Source repository: [boureaujm/decisiontrail](https://github.com/boureaujm/decisiontrail)

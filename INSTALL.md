@@ -3,6 +3,9 @@
 Requirements: Node.js 22 or newer, npm, and Claude Code or OpenCode installed.
 The `decisiontrail` package must be published to npm and reachable from the
 configured registry. No GitHub access or plugin marketplace is required.
+For Claude Code, npm's global install prefix must be writable by your user; if
+`npm prefix -g` points to a protected system directory, configure a user-owned
+prefix before connecting. Do not run `npx` with `sudo`.
 
 ## OpenCode
 
@@ -45,6 +48,9 @@ with:
 ```sh
 npx decisiontrail connect claude --dry-run
 ```
+
+If an installation is interrupted, a later run may report the lock file path.
+Remove that file only after confirming no decisiontrail install is still running.
 
 The older `decisiontrail install <opencode|claude>` command remains an alias for
 `connect`.
