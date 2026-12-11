@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import type { WikiConfig } from "./config"
+import { resolveWikiPath, type WikiConfig } from "./config"
 import { clearPageCache, readPageCached, stampOf } from "./cache"
 import { abstractOf, extractLinks, tokens, type WikiPage, type WikiStatus } from "./parse"
 
@@ -71,11 +71,7 @@ export function withoutMd(ref: string): string {
 }
 
 function sectionDirectory(config: WikiConfig, sectionId: string): string {
-  const resolved = path.resolve(config.directory, sectionId)
-  if (resolved !== config.directory && !resolved.startsWith(`${config.directory}${path.sep}`)) {
-    throw new Error("Wiki path escapes the configured wiki root.")
-  }
-  return resolved
+  return resolveWikiPath(config, sectionId)
 }
 
 function buildEntry(page: WikiPage, stamp: string): PageIndexEntry {
@@ -132,7 +128,7 @@ function isPageIndexEntry(value: unknown): value is PageIndexEntry {
  * discarded; refresh() then rebuilds it from the source files.
  */
 function loadIndex(config: WikiConfig): WikiIndex {
-  const file = path.join(config.directory, INDEX_FILE)
+  const file = resolveWikiPath(config, INDEX_FILE)
   if (!fs.existsSync(file)) return { version: INDEX_VERSION, generated: "", pages: {} }
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
@@ -159,8 +155,9 @@ function loadIndex(config: WikiConfig): WikiIndex {
 }
 
 function persist(config: WikiConfig, index: WikiIndex): void {
+  resolveWikiPath(config, ".")
   fs.mkdirSync(config.directory, { recursive: true })
-  const destination = path.join(config.directory, INDEX_FILE)
+  const destination = resolveWikiPath(config, INDEX_FILE)
   const temporary = `${destination}.tmp-${process.pid}-${++tempFileSequence}`
   try {
     fs.writeFileSync(temporary, JSON.stringify(index), "utf8")

@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import type { WikiConfig } from "./config"
+import { resolveWikiPath, type WikiConfig } from "./config"
 import { invalidatePageCache, readPageCached } from "./cache"
 import { abstractOf, normalize, type WikiPage, type WikiStatus } from "./parse"
 import { getWikiIndex, withoutMd } from "./wiki-index"
@@ -58,11 +58,7 @@ function serializePage(page: WikiPage): string {
 }
 
 function safePath(config: WikiConfig, relative: string): string {
-  const resolved = path.resolve(config.directory, relative)
-  if (resolved !== config.directory && !resolved.startsWith(`${config.directory}${path.sep}`)) {
-    throw new Error("Wiki path escapes the configured wiki root.")
-  }
-  return resolved
+  return resolveWikiPath(config, relative)
 }
 
 export function listPages(config: WikiConfig, sectionId?: string): WikiPage[] {
@@ -126,14 +122,15 @@ function rootIndex(config: WikiConfig): string {
 }
 
 export function regenerateIndexes(config: WikiConfig, sectionId?: string): void {
+  safePath(config, ".")
   fs.mkdirSync(config.directory, { recursive: true })
   const sections = sectionId ? config.sections.filter((section) => section.id === sectionId) : config.sections
   for (const section of sections) {
     const directory = safePath(config, section.id)
     fs.mkdirSync(directory, { recursive: true })
-    fs.writeFileSync(path.join(directory, "index.md"), sectionIndex(config, section.id), "utf8")
+    fs.writeFileSync(safePath(config, `${section.id}/index.md`), sectionIndex(config, section.id), "utf8")
   }
-  fs.writeFileSync(path.join(config.directory, "index.md"), rootIndex(config), "utf8")
+  fs.writeFileSync(safePath(config, "index.md"), rootIndex(config), "utf8")
 }
 
 export function readPage(config: WikiConfig, ref: string): WikiPage {
@@ -282,7 +279,7 @@ export function auditWiki(config: WikiConfig): Record<string, unknown> {
       indexDrift.push(`${section.id}/index.md`)
     }
   }
-  const rootIndexPath = path.join(config.directory, "index.md")
+  const rootIndexPath = safePath(config, "index.md")
   let expectedRootIndex = ""
   try {
     expectedRootIndex = rootIndex(config)
