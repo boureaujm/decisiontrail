@@ -258,6 +258,7 @@ function parsePage(filePath, section) {
 
 // core/cache.ts
 var PAGE_CACHE = new Map;
+var MAX_PAGE_CACHE_ENTRIES = 1000;
 function stampOf(stat) {
   const nanoseconds = stat.mtimeNs;
   return `${stat.mtimeMs}:${stat.size}:${nanoseconds ?? 0}`;
@@ -265,10 +266,19 @@ function stampOf(stat) {
 function readPageCached(filePath, section) {
   const stamp = stampOf(fs3.statSync(filePath));
   const hit = PAGE_CACHE.get(filePath);
-  if (hit && hit.stamp === stamp)
+  if (hit && hit.stamp === stamp) {
+    PAGE_CACHE.delete(filePath);
+    PAGE_CACHE.set(filePath, hit);
     return hit.page;
+  }
+  PAGE_CACHE.delete(filePath);
   const page = parsePage(filePath, section);
   PAGE_CACHE.set(filePath, { stamp, page });
+  if (PAGE_CACHE.size > MAX_PAGE_CACHE_ENTRIES) {
+    const oldest = PAGE_CACHE.keys().next().value;
+    if (oldest !== undefined)
+      PAGE_CACHE.delete(oldest);
+  }
   return page;
 }
 function invalidatePageCache(filePath) {
@@ -282,6 +292,7 @@ var INDEX_FILE = ".index.json";
 var INDEX_VERSION = 1;
 var PAGE_KEY = /^([a-z0-9]+(?:-[a-z0-9]+)*)\/([^/\\]+)\.md$/;
 var STATES = new Map;
+var MAX_PROJECT_INDEXES = 32;
 var PERSIST_DEBOUNCE_MS = 100;
 var tempFileSequence = 0;
 var PENDING_WRITES = new Map;
@@ -455,6 +466,14 @@ function getWikiIndex(config) {
   let state = STATES.get(config.directory);
   if (!state) {
     state = { index: loadIndex(config), entries: [], errors: [], inbound: new Map };
+    STATES.set(config.directory, state);
+    if (STATES.size > MAX_PROJECT_INDEXES) {
+      const oldest = STATES.keys().next().value;
+      if (oldest !== undefined)
+        STATES.delete(oldest);
+    }
+  } else {
+    STATES.delete(config.directory);
     STATES.set(config.directory, state);
   }
   refresh(config, state);
@@ -1029,8 +1048,18 @@ function repositorySpec(packageRoot) {
   }
   return repository.includes("#") ? repository : `${repository}#main`;
 }
+function windowsShellArgument(argument) {
+  if (!/^[A-Za-z0-9_+./:@#=-]+$/.test(argument)) {
+    throw new Error("Installer argument cannot be represented safely by cmd.exe.");
+  }
+  return `"${argument}"`;
+}
 function run(command, args) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+  const windows = process.platform === "win32";
+  const result = spawnSync(command, windows ? args.map(windowsShellArgument) : args, {
+    stdio: "inherit",
+    shell: windows
+  });
   if (result.error)
     throw new Error(`Could not run ${command}: ${result.error.message}`);
   if (result.status !== 0) {

@@ -60,6 +60,22 @@ afterAll(() => {
     expect(claude[1]).toContain("Claude files");
   });
 
+  if (process.platform === "win32") {
+    test("runs native Windows command shims", () => {
+      const bin = tmp();
+      fs.writeFileSync(path.join(bin, "opencode.cmd"), "@echo off\r\nexit /b 0\r\n", "utf8");
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
+
+      try {
+        expect(installTarget("opencode", ROOT)).toEqual(["OpenCode plugin installed."]);
+      } finally {
+        if (previousPath === undefined) delete process.env.PATH;
+        else process.env.PATH = previousPath;
+      }
+    });
+  }
+
   test("a failed Claude build preserves the previous generated adapter", () => {
     const fixture = tmp();
     fs.mkdirSync(path.join(fixture, "adapters"), { recursive: true });

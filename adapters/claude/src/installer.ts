@@ -132,8 +132,19 @@ function repositorySpec(packageRoot: string): string {
 
 type CommandRunner = (command: string, args: string[]) => void;
 
+function windowsShellArgument(argument: string): string {
+  if (!/^[A-Za-z0-9_+./:@#=-]+$/.test(argument)) {
+    throw new Error("Installer argument cannot be represented safely by cmd.exe.");
+  }
+  return `"${argument}"`;
+}
+
 function run(command: string, args: string[]): void {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+  const windows = process.platform === "win32";
+  const result = spawnSync(command, windows ? args.map(windowsShellArgument) : args, {
+    stdio: "inherit",
+    shell: windows,
+  });
   if (result.error) throw new Error(`Could not run ${command}: ${result.error.message}`);
   if (result.status !== 0) {
     throw new Error(`${command} exited with status ${result.status ?? "unknown"}.`);
