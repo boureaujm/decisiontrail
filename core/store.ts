@@ -65,7 +65,13 @@ function safePath(config: WikiConfig, relative: string): string {
 }
 
 function lockIsStale(lockPath: string): boolean {
-  const lockStat = fs.lstatSync(lockPath)
+  let lockStat: fs.Stats
+  try {
+    lockStat = fs.lstatSync(lockPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw error
+  }
   if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) throw new Error("Invalid wiki mutation lock.")
   const age = Date.now() - lockStat.mtimeMs
 
