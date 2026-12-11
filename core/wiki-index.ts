@@ -76,7 +76,7 @@ function sectionDirectory(config: WikiConfig, sectionId: string): string {
 
 function buildEntry(page: WikiPage, stamp: string): PageIndexEntry {
   const bodyTokens = tokens(page.body)
-  const bodyTf: Record<string, number> = {}
+  const bodyTf = Object.create(null) as Record<string, number>
   for (const token of bodyTokens) bodyTf[token] = (bodyTf[token] ?? 0) + 1
   return {
     section: page.section,
