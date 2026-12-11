@@ -140,16 +140,20 @@ describe("writePage / readPage / listPages", () => {
 
   test("serializes concurrent creates and preserves unique ADR numbers", async () => {
     const config = tmp()
-    const results = await Promise.all([
-      spawnWrite(config, { section: "adr", title: "First decision", body: "first" }),
-      spawnWrite(config, { section: "adr", title: "Second decision", body: "second" }),
-    ])
+    const decisions = Array.from({ length: 8 }, (_, index) => `Decision ${index + 1}`)
+    const results = await Promise.all(
+      decisions.map((title) => spawnWrite(config, { section: "adr", title, body: title })),
+    )
 
-    expect(results.map((result) => result.code)).toEqual([0, 0])
-    expect(results.map((result) => result.stdout).sort()).toEqual([
-      "adr/0001-first-decision.md",
-      "adr/0002-second-decision.md",
-    ])
+    expect(results.map((result) => result.code)).toEqual(Array(8).fill(0))
+    // Cross-process lock acquisition order is nondeterministic.
+    const numbers = results
+      .map((result) => Number(path.basename(result.stdout).match(/^(\d{4})-/)?.[1]))
+      .sort((left, right) => left - right)
+    expect(numbers).toEqual(decisions.map((_, index) => index + 1))
+    expect(new Set(results.map((result) => path.basename(result.stdout).replace(/^\d{4}-|\.md$/g, "")))).toEqual(
+      new Set(decisions.map((title) => title.toLowerCase().replaceAll(" ", "-"))),
+    )
 
     const sameSlug = await Promise.all([
       spawnWrite(config, { section: "concepts", slug: "shared", title: "Shared", body: "first" }),
