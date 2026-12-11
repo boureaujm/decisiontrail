@@ -2,10 +2,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
-import { auditWiki, deletePages, listPages, readPage, regenerateIndexes, resolveConfig, searchWiki, statusSummary, writePage } from "../../core/index"
+import { auditWiki, deletePages, listPages, readPage, regenerateIndexes, resolveConfig, searchWiki, slugify, statusSummary, writePage } from "../../core/index"
 
 type Input = Record<string, unknown>
-type Executor = (input: Input) => Promise<unknown> | unknown
+type ToolContext = { sessionID: string; agent?: string; messageID: string; id: string }
+type Executor = (input: Input, context: ToolContext) => Promise<unknown> | unknown
 
 function text(result: unknown): { content: string } {
   return { content: typeof result === "string" ? result : JSON.stringify(result, null, 2) }
@@ -28,7 +29,7 @@ function register(editor: any, definition: {
       additionalProperties: false,
     },
     options: { namespace: "wiki", codemode: true },
-    execute: async (input) => text(await definition.execute((input ?? {}) as Input)),
+    execute: async (input, context) => text(await definition.execute((input ?? {}) as Input, context)),
   })
 }
 
@@ -58,6 +59,12 @@ export default Plugin.define({
     const config = resolveConfig(ctx.options, ctx.location.directory, referenceFile)
     await registerSkills(ctx, sharedRoot)
     await registerCommands(ctx, sharedRoot)
+    await ctx.permission.hook("evaluate", (event) => {
+      if (event.action !== "wiki_delete" && event.action !== "wiki_overwrite") return
+      // Custom plugin actions default to allow; force the native approval prompt for destructive operations.
+      event.effect = "ask"
+      event.message = event.action === "wiki_delete" ? "Delete wiki pages?" : "Overwrite this wiki page?"
+    })
     await ctx.tool.transform((editor) => {
       editor.namespace({ name: "wiki", description: `Read and maintain the project wiki at ${config.directory}` })
       register(editor, {
@@ -80,17 +87,34 @@ export default Plugin.define({
           mode: { type: "string", enum: ["create", "overwrite", "append"] },
         },
         required: ["section", "title", "body"],
-        execute: (input) => writePage(config, {
-          section: string(input, "section"),
-          title: string(input, "title"),
-          body: string(input, "body"),
-          tags: stringArray(input, "tags"),
-          status: input.status as never,
-          sources: stringArray(input, "sources"),
-          related: stringArray(input, "related"),
-          slug: input.slug === undefined ? undefined : string(input, "slug"),
-          mode: input.mode as never,
-        }),
+        execute: async (input, context) => {
+          const section = string(input, "section")
+          const title = string(input, "title")
+          const body = string(input, "body")
+          const slug = slugify(typeof input.slug === "string" && input.slug ? input.slug : title)
+          if (input.mode === "overwrite") {
+            if (!config.sections.some((entry) => entry.id === section)) throw new Error(`Unknown wiki section "${section}".`)
+            await ctx.permission.assert({
+              sessionID: context.sessionID,
+              agent: context.agent,
+              source: { type: "tool", messageID: context.messageID, id: context.id },
+              action: "wiki_overwrite",
+              resources: [path.resolve(config.directory, section, `${slug}.md`)],
+              metadata: { section, title, mode: "overwrite" },
+            })
+          }
+          return writePage(config, {
+            section,
+            title,
+            body,
+            tags: stringArray(input, "tags"),
+            status: input.status as never,
+            sources: stringArray(input, "sources"),
+            related: stringArray(input, "related"),
+            slug: input.slug === undefined ? undefined : string(input, "slug"),
+            mode: input.mode as never,
+          })
+        },
       })
       register(editor, {
         name: "read",
@@ -147,9 +171,28 @@ export default Plugin.define({
         description: "Delete explicitly approved wiki pages by exact wiki-relative paths. Regenerates indexes.",
         properties: { refs: { type: "array", items: { type: "string" }, minItems: 1 } },
         required: ["refs"],
-        execute: (input) => {
+        execute: async (input, context) => {
           const refs = input.refs
           if (!Array.isArray(refs) || !refs.every((ref) => typeof ref === "string")) throw new Error('"refs" must be an array of strings.')
+          if (refs.length === 0) throw new Error("refs must be a non-empty array of wiki-relative paths.")
+          if (refs.some((ref) => ref.trim() === "")) throw new Error("Every ref must be a non-empty wiki-relative path.")
+          const resources = refs.map((ref) => {
+            const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.md$/, "")
+            const resource = path.resolve(config.directory, `${normalized}.md`)
+            const relative = path.relative(config.directory, resource)
+            if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+              throw new Error("Wiki path escapes the configured wiki root.")
+            }
+            return resource
+          })
+          await ctx.permission.assert({
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source: { type: "tool", messageID: context.messageID, id: context.id },
+            action: "wiki_delete",
+            resources,
+            metadata: { refs },
+          })
           return deletePages(config, refs)
         },
       })

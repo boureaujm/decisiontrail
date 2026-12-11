@@ -66,6 +66,16 @@ describe("searchWiki over the index", () => {
     expect(results).toEqual([])
   })
 
+  test("indexes prototype-named terms", () => {
+    const config = tmp()
+    writePage(config, { section: "concepts", title: "Prototype Keys", body: "constructor constructor" })
+
+    const results = searchWiki(config, { query: "constructor" }) as Array<{ path: string; matchedTerms: string[] }>
+    expect(results).toHaveLength(1)
+    expect(results[0].path).toBe("concepts/prototype-keys.md")
+    expect(results[0].matchedTerms).toContain("constructor")
+  })
+
   test("skips pages with broken frontmatter instead of throwing", () => {
     const config = tmp()
     writePage(config, { section: "concepts", title: "Auth", body: "How auth works." })

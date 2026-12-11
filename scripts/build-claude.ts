@@ -11,11 +11,9 @@ import { fileURLToPath } from "node:url"
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const SHARED = path.join(ROOT, "shared")
 const CLAUDE = path.join(ROOT, "adapters", "claude")
-
-for (const dir of ["agents", "commands", "skills", "dist"]) {
-  // Remove leftovers when a shared source file is renamed or deleted.
-  fs.rmSync(path.join(CLAUDE, dir), { recursive: true, force: true })
-}
+const STAGING_ROOT = fs.mkdtempSync(path.join(path.dirname(CLAUDE), ".claude-build-"))
+const STAGING = path.join(STAGING_ROOT, "new")
+const BACKUP = path.join(STAGING_ROOT, "previous")
 
 const WRITE_INSTRUCTION =
   "Write with the body on stdin: `decisiontrail write --section <id> --title \"<title>\" --mode create <<'EOF' … EOF`; never write files directly."
@@ -70,23 +68,43 @@ function walk(dir: string): string[] {
   return out
 }
 
-for (const file of walk(SHARED)) {
-  const rel = path.relative(SHARED, file)
-  const dest = path.join(CLAUDE, rel)
-  fs.mkdirSync(path.dirname(dest), { recursive: true })
-  if (file.endsWith(".md")) {
-    fs.writeFileSync(dest, transformFile(fs.readFileSync(file, "utf8"), kindOf(rel)), "utf8")
-  } else {
-    fs.copyFileSync(file, dest)
+try {
+  fs.cpSync(CLAUDE, STAGING, { recursive: true })
+  for (const dir of ["agents", "commands", "skills", "dist"]) {
+    // Remove leftovers when a shared source file is renamed or deleted.
+    fs.rmSync(path.join(STAGING, dir), { recursive: true, force: true })
   }
+
+  for (const file of walk(SHARED)) {
+    const rel = path.relative(SHARED, file)
+    const dest = path.join(STAGING, rel)
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    if (file.endsWith(".md")) {
+      fs.writeFileSync(dest, transformFile(fs.readFileSync(file, "utf8"), kindOf(rel)), "utf8")
+    } else {
+      fs.copyFileSync(file, dest)
+    }
+  }
+
+  fs.copyFileSync(path.join(ROOT, "config.json"), path.join(STAGING, "config.json"))
+  const cliOutput = path.join(STAGING, "dist", "cli.js")
+  fs.mkdirSync(path.dirname(cliOutput), { recursive: true })
+
+  const proc = Bun.spawnSync({
+    cmd: ["bun", "build", "adapters/claude/src/cli.ts", "--target=node", `--outfile=${cliOutput}`],
+    cwd: ROOT,
+  })
+  if (proc.stdout.length) process.stdout.write(proc.stdout)
+  if (proc.stderr.length) process.stderr.write(proc.stderr)
+  if (proc.exitCode !== 0) throw new Error("Claude CLI build failed.")
+
+  fs.renameSync(CLAUDE, BACKUP)
+  try {
+    fs.renameSync(STAGING, CLAUDE)
+  } catch (error) {
+    fs.renameSync(BACKUP, CLAUDE)
+    throw error
+  }
+} finally {
+  fs.rmSync(STAGING_ROOT, { recursive: true, force: true })
 }
-
-fs.copyFileSync(path.join(ROOT, "config.json"), path.join(CLAUDE, "config.json"))
-
-const proc = Bun.spawnSync({
-  cmd: ["bun", "build", "adapters/claude/src/cli.ts", "--target=node", "--outfile=adapters/claude/dist/cli.js"],
-  cwd: ROOT,
-})
-if (proc.stdout.length) process.stdout.write(proc.stdout)
-if (proc.stderr.length) process.stderr.write(proc.stderr)
-if (proc.exitCode !== 0) process.exit(proc.exitCode ?? 1)

@@ -13,6 +13,48 @@ export interface WikiConfig {
   sections: WikiSection[]
 }
 
+function contains(parent: string, candidate: string): boolean {
+  const relative = path.relative(parent, candidate)
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+}
+
+function canonicalPath(target: string): string {
+  let current = path.resolve(target)
+  const missing: string[] = []
+  for (;;) {
+    try {
+      fs.lstatSync(current)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error
+      const parent = path.dirname(current)
+      if (parent === current) throw error
+      missing.unshift(path.basename(current))
+      current = parent
+      continue
+    }
+    return path.resolve(fs.realpathSync(current), ...missing)
+  }
+}
+
+/** Resolve a wiki path only when its existing symlink chain stays inside the configured project wiki. */
+export function resolveWikiPath(config: WikiConfig, relative: string): string {
+  const projectRoot = path.resolve(config.root)
+  const wikiRoot = path.resolve(config.directory)
+  const target = path.resolve(wikiRoot, relative)
+  if (!contains(projectRoot, wikiRoot) || !contains(wikiRoot, target)) {
+    throw new Error("Wiki path escapes the configured wiki root.")
+  }
+
+  const canonicalProjectRoot = canonicalPath(projectRoot)
+  const canonicalWikiRoot = canonicalPath(wikiRoot)
+  const canonicalTarget = canonicalPath(target)
+  if (!contains(canonicalProjectRoot, canonicalWikiRoot) || !contains(canonicalWikiRoot, canonicalTarget)) {
+    throw new Error("Wiki path escapes the configured wiki root.")
+  }
+  return target
+}
+
 type Options = Record<string, unknown>
 
 const DEFAULT_SECTIONS: WikiSection[] = [
