@@ -339,12 +339,14 @@ export function auditWiki(config: WikiConfig): Record<string, unknown> {
     .map((page) => withoutMd(page.path))
 
   const nearDuplicates: Array<{ left: string; right: string; similarity: number }> = []
+  const pageTokens = pages.map((page) => new Set(`${page.title} ${page.body}`.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []))
   for (let leftIndex = 0; leftIndex < pages.length; leftIndex += 1) {
     for (let rightIndex = leftIndex + 1; rightIndex < pages.length; rightIndex += 1) {
-      const left = new Set(`${pages[leftIndex].title} ${pages[leftIndex].body}`.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])
-      const right = new Set(`${pages[rightIndex].title} ${pages[rightIndex].body}`.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])
-      const intersection = [...left].filter((token) => right.has(token)).length
-      const union = new Set([...left, ...right]).size
+      const left = pageTokens[leftIndex]
+      const right = pageTokens[rightIndex]
+      let intersection = 0
+      for (const token of left) if (right.has(token)) intersection += 1
+      const union = left.size + right.size - intersection
       const similarity = union ? intersection / union : 0
       if (similarity >= 0.72) nearDuplicates.push({ left: pages[leftIndex].path, right: pages[rightIndex].path, similarity: Number(similarity.toFixed(2)) })
     }
