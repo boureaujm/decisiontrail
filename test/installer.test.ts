@@ -178,6 +178,18 @@ describe("decisiontrail installer", () => {
     );
   });
 
+  test("rejects package metadata that could inject a Windows shell command", () => {
+    const packageRoot = tmp();
+    fs.writeFileSync(
+      path.join(packageRoot, "package.json"),
+      JSON.stringify({ name: "decisiontrail&exit", version: "1.2.3" }),
+    );
+
+    expect(() => installTarget("opencode", packageRoot, { dryRun: true })).toThrow(
+      /valid npm name and version/,
+    );
+  });
+
   test("dry-run reports npm-based host installation commands without running them", () => {
     const home = tmp();
     const runCommand = () => {
@@ -211,4 +223,27 @@ describe("decisiontrail installer", () => {
     expect(fs.existsSync(path.join(pluginRoot(home), ".claude-plugin", "plugin.json"))).toBe(true);
     expect(output[0]).toContain("decisiontrail@0.1.0");
   });
+
+  if (process.platform === "win32") {
+    test("runs native .cmd shims for OpenCode and npm", () => {
+      const bin = tmp();
+      const home = tmp();
+      fs.writeFileSync(path.join(bin, "opencode.cmd"), "@echo off\r\nexit /b 0\r\n");
+      fs.writeFileSync(path.join(bin, "npm.cmd"), "@echo off\r\nexit /b 0\r\n");
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
+      try {
+        expect(installTarget("opencode", ROOT)[0]).toContain("OpenCode plugin installed");
+        expect(
+          installTarget("claude", ROOT, {
+            homeDirectory: home,
+            claudeConfigDirectory: path.join(home, ".claude"),
+          })[0],
+        ).toContain("Claude Code plugin installed");
+      } finally {
+        if (previousPath === undefined) delete process.env.PATH;
+        else process.env.PATH = previousPath;
+      }
+    });
+  }
 });

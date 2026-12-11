@@ -811,6 +811,7 @@ import path5 from "node:path";
 var INSTALL_MARKER = ".decisiontrail-install.json";
 var INSTALL_LOCK = ".decisiontrail-install.lock";
 var PLUGIN_NAME = "decisiontrail";
+var WINDOWS_SHELL_META = /[&|<>^()%!"\r\n]/;
 function filesIn(directory) {
   return fs6.readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name)).flatMap((entry) => {
     const full = path5.join(directory, entry.name);
@@ -1029,7 +1030,14 @@ function installClaudeAssetsLocked(plan) {
   }
 }
 function run(command, args) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+  const windows = process.platform === "win32";
+  if (windows && [command, ...args].some((argument) => WINDOWS_SHELL_META.test(argument))) {
+    throw new Error(`Refusing unsafe Windows installer argument for ${command}.`);
+  }
+  const result = spawnSync(command, args, {
+    stdio: "inherit",
+    ...windows ? { shell: true } : {}
+  });
   if (result.error)
     throw new Error(`Could not run ${command}: ${result.error.message}`);
   if (result.status !== 0) {
