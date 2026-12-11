@@ -27,3 +27,13 @@ jobs:
             echo "Generated Claude adapter is out of date."
             exit 1
           fi
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test -- test/installer.test.ts
