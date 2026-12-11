@@ -73,6 +73,16 @@ function required(flags: Map<string, string>, key: string): string {
   return value;
 }
 
+function parseLimit(flags: Map<string, string>, max: number): number | undefined {
+  const value = flags.get("limit");
+  if (value === undefined) return undefined;
+  const limit = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(limit) || limit < 1 || limit > max) {
+    throw new UsageError(`--limit must be an integer between 1 and ${max}.`);
+  }
+  return limit;
+}
+
 function readStdin(): string {
   if (process.stdin.isTTY)
     throw new UsageError(
@@ -122,11 +132,10 @@ function run(
     case "search": {
       const query = positional.join(" ");
       if (!query) throw new UsageError("search needs a query.");
-      const limit = flags.get("limit");
       return searchWiki(config, {
         query,
         section: flags.get("section"),
-        limit: limit === undefined ? undefined : Number(limit),
+        limit: parseLimit(flags, 50),
       })
         .map((hit) => json(hit))
         .join("\n");
@@ -140,10 +149,7 @@ function run(
     }
 
     case "list": {
-      const limit = Math.max(
-        1,
-        Math.min(Number(flags.get("limit") ?? 100), 100),
-      );
+      const limit = parseLimit(flags, 100) ?? 100;
       const tag = flags.get("tag");
       const status = flags.get("status");
       return listPages(config, flags.get("section"))
