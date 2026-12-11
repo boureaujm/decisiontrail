@@ -520,8 +520,7 @@ function lockIsStale(lockPath) {
   const lockStat = fs5.lstatSync(lockPath);
   if (lockStat.isSymbolicLink() || !lockStat.isDirectory())
     throw new Error("Invalid wiki mutation lock.");
-  if (Date.now() - lockStat.mtimeMs < LOCK_STALE_MS)
-    return false;
+  const age = Date.now() - lockStat.mtimeMs;
   let owner = {};
   try {
     const ownerPath = path4.join(lockPath, "owner.json");
@@ -533,12 +532,14 @@ function lockIsStale(lockPath) {
       throw error;
   }
   if (typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid < 1)
-    return true;
+    return age >= LOCK_STALE_MS;
   try {
     process.kill(owner.pid, 0);
     return false;
   } catch (error) {
-    return error.code === "ESRCH";
+    if (error.code === "ESRCH")
+      return true;
+    return false;
   }
 }
 function withMutationLock(config, operation) {
@@ -549,24 +550,23 @@ function withMutationLock(config, operation) {
   for (;; ) {
     try {
       fs5.mkdirSync(lockPath);
-      try {
-        fs5.writeFileSync(path4.join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid }), { flag: "wx" });
-      } catch (error) {
-        fs5.rmSync(lockPath, { recursive: true, force: true });
-        throw error;
-      }
-      break;
     } catch (error) {
       if (error.code !== "EEXIST")
         throw error;
-      if (lockIsStale(lockPath)) {
-        fs5.rmSync(lockPath, { recursive: true, force: true });
-        continue;
-      }
+      if (lockIsStale(lockPath))
+        throw new Error(`Stale wiki mutation lock at ${lockPath}; remove it before retrying.`);
       if (Date.now() >= deadline)
         throw new Error("Timed out waiting for wiki mutation lock.");
       Atomics.wait(LOCK_SLEEP, 0, 0, 10);
+      continue;
     }
+    try {
+      fs5.writeFileSync(path4.join(lockPath, "owner.json"), JSON.stringify({ pid: process.pid }), { flag: "wx" });
+    } catch (error) {
+      fs5.rmSync(lockPath, { recursive: true, force: true });
+      throw error;
+    }
+    break;
   }
   try {
     return operation();
