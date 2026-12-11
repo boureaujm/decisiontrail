@@ -12,6 +12,7 @@ export interface InstallFile {
 }
 
 const INSTALL_MARKER = ".decisiontrail-install.json";
+const INSTALL_LOCK = ".decisiontrail-install.lock";
 const PLUGIN_NAME = "decisiontrail";
 
 interface PackageMetadata {
@@ -82,6 +83,35 @@ function pluginRootFromPlan(plan: InstallFile[]): string {
   const marker = plan.find((file) => path.basename(file.path) === INSTALL_MARKER);
   if (!marker) throw new Error("Claude install plan is missing its ownership marker.");
   return path.dirname(marker.path);
+}
+
+function withClaudeInstallLock<T>(pluginRoot: string, operation: () => T): T {
+  const parent = path.dirname(pluginRoot);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const lockPath = path.join(parent, INSTALL_LOCK);
+  let descriptor: number;
+  try {
+    descriptor = fs.openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(
+        `Another Claude plugin installation is in progress. If it was interrupted, remove ${lockPath} before retrying.`,
+      );
+    }
+    throw error;
+  }
+
+  // shortcut: a killed installer leaves this lock; the error identifies the file to remove.
+  try {
+    fs.writeFileSync(descriptor, `${process.pid}\n`);
+    return operation();
+  } finally {
+    try {
+      fs.closeSync(descriptor);
+    } finally {
+      fs.rmSync(lockPath, { force: true });
+    }
+  }
 }
 
 function validateClaudeInstall(pluginRoot: string): boolean {
@@ -204,7 +234,7 @@ export function planClaudeAssets(
   ];
 }
 
-export function installClaudeAssets(plan: InstallFile[]): { installed: number; updated: boolean } {
+function installClaudeAssetsLocked(plan: InstallFile[]): { installed: number; updated: boolean } {
   const pluginRoot = pluginRootFromPlan(plan);
   const updated = validateClaudeInstall(pluginRoot);
   const parent = path.dirname(pluginRoot);
@@ -223,6 +253,27 @@ export function installClaudeAssets(plan: InstallFile[]): { installed: number; u
     if (updated) {
       fs.renameSync(pluginRoot, backupRoot);
       movedExisting = true;
+      try {
+        if (!validateClaudeInstall(backupRoot)) {
+          throw new Error(`Previous Claude plugin is missing from ${backupRoot}`);
+        }
+      } catch (error) {
+        try {
+          fs.renameSync(backupRoot, pluginRoot);
+          movedExisting = false;
+        } catch (restoreError) {
+          throw new Error(
+            `Claude plugin changed during update; the previous plugin is preserved at ${backupRoot}: ${
+              (restoreError as Error).message
+            }`,
+          );
+        }
+        throw new Error(
+          `Claude plugin changed during update; the previous version was restored: ${
+            (error as Error).message
+          }`,
+        );
+      }
     }
     try {
       fs.renameSync(incomingRoot, pluginRoot);
@@ -241,11 +292,28 @@ export function installClaudeAssets(plan: InstallFile[]): { installed: number; u
       }
       throw error;
     }
-    if (movedExisting) fs.rmSync(backupRoot, { recursive: true, force: true });
+    if (movedExisting) {
+      try {
+        if (!validateClaudeInstall(backupRoot)) {
+          throw new Error(`Previous Claude plugin is missing from ${backupRoot}`);
+        }
+      } catch (error) {
+        throw new Error(
+          `Claude plugin changed during update; the previous files are preserved at ${backupRoot}: ${
+            (error as Error).message
+          }`,
+        );
+      }
+      fs.rmSync(backupRoot, { recursive: true, force: true });
+    }
     return { installed: plan.length - 1, updated };
   } finally {
     fs.rmSync(stagingRoot, { recursive: true, force: true });
   }
+}
+
+export function installClaudeAssets(plan: InstallFile[]): { installed: number; updated: boolean } {
+  return withClaudeInstallLock(pluginRootFromPlan(plan), () => installClaudeAssetsLocked(plan));
 }
 
 type CommandRunner = (command: string, args: string[]) => void;
@@ -290,18 +358,21 @@ export function installTarget(
     path.join(homeDirectory, ".claude");
   const plan = planClaudeAssets(packageRoot, homeDirectory, configDirectory);
   const pluginRoot = pluginRootFromPlan(plan);
-  const updated = validateClaudeInstall(pluginRoot);
   if (dryRun) {
+    const updated = validateClaudeInstall(pluginRoot);
     return [
       `Would run: npm install --global ${packageVersion}`,
       `Would ${updated ? "update" : "install"} the Claude Code plugin under ${pluginRoot}.`,
     ];
   }
 
-  runCommand("npm", ["install", "--global", packageVersion]);
-  const result = installClaudeAssets(plan);
-  return [
-    `Claude Code plugin installed from npm package ${packageVersion}.`,
-    `${result.updated ? "Updated" : "Installed"} ${result.installed} plugin files under ${pluginRoot}.`,
-  ];
+  return withClaudeInstallLock(pluginRoot, () => {
+    validateClaudeInstall(pluginRoot);
+    runCommand("npm", ["install", "--global", packageVersion]);
+    const result = installClaudeAssetsLocked(plan);
+    return [
+      `Claude Code plugin installed from npm package ${packageVersion}.`,
+      `${result.updated ? "Updated" : "Installed"} ${result.installed} plugin files under ${pluginRoot}.`,
+    ];
+  });
 }

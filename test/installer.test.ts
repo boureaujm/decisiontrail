@@ -125,6 +125,45 @@ describe("decisiontrail installer", () => {
     );
   });
 
+  test("preserves edits made while a Claude plugin update is staged", () => {
+    const home = tmp();
+    const root = packageFixture("1.0.0", "installed\n");
+    const configDirectory = path.join(home, ".claude");
+    const plan = planClaudeAssets(root, home, configDirectory);
+    installClaudeAssets(plan);
+
+    const agent = path.join(pluginRoot(home), "agents", "wiki-librarian.md");
+    const updatePlan = planClaudeAssets(root, home, configDirectory);
+    const manifest = updatePlan.find((file) =>
+      file.path.endsWith(path.join(".claude-plugin", "plugin.json")),
+    );
+    if (!manifest) throw new Error("Claude plugin plan has no manifest");
+    const originalContent = manifest.content;
+    Object.defineProperty(manifest, "content", {
+      get() {
+        fs.writeFileSync(agent, "concurrent edit\n");
+        return originalContent;
+      },
+    });
+
+    expect(() => installClaudeAssets(updatePlan)).toThrow(/changed during update/);
+    expect(fs.readFileSync(agent, "utf8")).toBe("concurrent edit\n");
+    expect(
+      fs.existsSync(path.join(home, ".claude", "skills", ".decisiontrail-install.lock")),
+    ).toBe(false);
+  });
+
+  test("refuses a concurrent Claude plugin installation lock", () => {
+    const home = tmp();
+    const lock = path.join(home, ".claude", "skills", ".decisiontrail-install.lock");
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, "another process\n");
+    const plan = planClaudeAssets(ROOT, home, path.join(home, ".claude"));
+
+    expect(() => installClaudeAssets(plan)).toThrow(/Another Claude plugin installation/);
+    expect(fs.readFileSync(lock, "utf8")).toBe("another process\n");
+  });
+
   test("uses the npm package name without requiring a repository URL", () => {
     const packageRoot = tmp();
     fs.writeFileSync(
