@@ -28,10 +28,7 @@ export interface WritePageInput {
 }
 
 export function slugify(value: string): string {
-  const slug = value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
+  const slug = normalize(value)
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
   if (!slug) throw new Error("Title does not produce a valid filename slug.")

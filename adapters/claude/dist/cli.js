@@ -486,7 +486,7 @@ var LOCK_STALE_MS = 30000;
 var LOCK_SLEEP = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 var tempFileSequence2 = 0;
 function slugify(value) {
-  const slug = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const slug = normalize(value).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   if (!slug)
     throw new Error("Title does not produce a valid filename slug.");
   return slug;
