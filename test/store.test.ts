@@ -170,6 +170,27 @@ describe("writePage / readPage / listPages", () => {
     expect(readPage(config, "concepts/shared").body).toContain("first append")
     expect(readPage(config, "concepts/shared").body).toContain("second append")
   })
+
+  test("evicts old parsed pages without returning stale content", () => {
+    const config = tmp()
+    const directory = path.join(config.directory, "concepts")
+    fs.mkdirSync(directory, { recursive: true })
+    const pageText = (title: string, body: string) =>
+      `---\ntitle: "${title}"\ntype: "concepts"\nstatus: "draft"\ncreated: "2026-01-01"\nupdated: "2026-01-01"\n---\n\n${body}\n`
+    const first = path.join(directory, "cache-0.md")
+    fs.writeFileSync(first, pageText("Old", "old"), "utf8")
+    expect(readPage(config, "concepts/cache-0").body).toBe("old")
+
+    for (let index = 1; index <= 1000; index += 1) {
+      fs.writeFileSync(path.join(directory, `cache-${index}.md`), pageText(`Page ${index}`, "body"), "utf8")
+      readPage(config, `concepts/cache-${index}`)
+    }
+
+    const stamp = fs.statSync(first)
+    fs.writeFileSync(first, pageText("New", "new"), "utf8")
+    fs.utimesSync(first, stamp.atime, stamp.mtime)
+    expect(readPage(config, "concepts/cache-0").body).toBe("new")
+  })
 })
 
 describe("deletePages", () => {

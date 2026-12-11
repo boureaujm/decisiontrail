@@ -7,6 +7,7 @@ interface CacheEntry {
 }
 
 const PAGE_CACHE = new Map<string, CacheEntry>()
+const MAX_PAGE_CACHE_ENTRIES = 1000
 
 /** Identity of a file version: mtime + size, at the finest granularity available. */
 export function stampOf(stat: fs.Stats): string {
@@ -22,9 +23,18 @@ export function stampOf(stat: fs.Stats): string {
 export function readPageCached(filePath: string, section: string): WikiPage {
   const stamp = stampOf(fs.statSync(filePath))
   const hit = PAGE_CACHE.get(filePath)
-  if (hit && hit.stamp === stamp) return hit.page
+  if (hit && hit.stamp === stamp) {
+    PAGE_CACHE.delete(filePath)
+    PAGE_CACHE.set(filePath, hit)
+    return hit.page
+  }
+  PAGE_CACHE.delete(filePath)
   const page = parsePage(filePath, section)
   PAGE_CACHE.set(filePath, { stamp, page })
+  if (PAGE_CACHE.size > MAX_PAGE_CACHE_ENTRIES) {
+    const oldest = PAGE_CACHE.keys().next().value
+    if (oldest !== undefined) PAGE_CACHE.delete(oldest)
+  }
   return page
 }
 

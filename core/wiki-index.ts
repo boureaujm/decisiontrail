@@ -54,6 +54,7 @@ export interface WikiIndexState {
 }
 
 const STATES = new Map<string, WikiIndexState>()
+const MAX_PROJECT_INDEXES = 32
 const PERSIST_DEBOUNCE_MS = 100
 let tempFileSequence = 0
 
@@ -282,6 +283,13 @@ export function getWikiIndex(config: WikiConfig): WikiIndexState {
   let state = STATES.get(config.directory)
   if (!state) {
     state = { index: loadIndex(config), entries: [], errors: [], inbound: new Map() }
+    STATES.set(config.directory, state)
+    if (STATES.size > MAX_PROJECT_INDEXES) {
+      const oldest = STATES.keys().next().value
+      if (oldest !== undefined) STATES.delete(oldest)
+    }
+  } else {
+    STATES.delete(config.directory)
     STATES.set(config.directory, state)
   }
   refresh(config, state)
