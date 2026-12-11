@@ -33,17 +33,10 @@ OpenCode V2 plugin API currently lets plugins transform existing agents but
 does not provide `agent.add`.
 
 ## Claude Code
-decisiontrail installs Claude Code agents, commands, skills, and its CLI
-directly; no Claude marketplace is required. Generate the adapter from shared
-sources with:
-
-```sh
-npm run build
-```
-
-This derives the Claude Code components from `shared/`, copies the reference
-`config.json`, and builds `adapters/claude/dist/cli.js`. See
-[INSTALL.md](INSTALL.md) for host setup.
+See [INSTALL.md](INSTALL.md) for installing decisiontrail in Claude Code without
+a marketplace.
+To regenerate the Claude Code adapter after changing shared sources, run
+`npm run build`.
 
 ## Search index
 `wiki_search` and `wiki_audit` run against a derived index at `docs/.wiki/.index.json`

@@ -1,46 +1,53 @@
 # decisiontrail installation
 
-These instructions assume decisiontrail is hosted in the private repository
-`boureaujm/decisiontrail`. You need Git credentials that can access it.
+Requirements: Node.js 22 or newer, npm, and Claude Code or OpenCode installed.
+The `decisiontrail` package must be published to npm and reachable from the
+configured registry. No GitHub access or plugin marketplace is required.
 
 ## OpenCode
 
-Run the target-aware installer from the private repository:
+Run the installer:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install opencode
+npx decisiontrail connect opencode
 ```
 
-The installer runs `opencode plugin add` and adds decisiontrail to OpenCode's
-global configuration. To preview changes first, add `--dry-run`:
+The installer runs `opencode plugin add decisiontrail@latest` and adds the
+published npm package to OpenCode's global configuration. OpenCode checks and
+updates the unpinned package automatically. To preview changes first, add
+`--dry-run`:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install opencode --dry-run
+npx decisiontrail connect opencode --dry-run
 ```
 
 decisiontrail provides `wiki` tools and `/decisiontrail-*` commands.
 
 ## Claude Code
 
-Install the agents, commands, skills, and CLI directly; no Claude marketplace is
-required:
+Install the native Claude Code plugin and CLI:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install claude
+npx decisiontrail connect claude
 ```
 
-The installer globally installs the `decisiontrail` CLI from the same private
-repository and copies namespaced Claude components to the user-level
-`~/.claude/agents`, `~/.claude/commands`, and `~/.claude/skills` directories.
-It refuses to overwrite different files already at those destinations. Preview
-the operations with:
+The installer globally installs the matching npm version of the `decisiontrail`
+CLI and installs the plugin under `~/.claude/skills/decisiontrail`. Claude Code
+loads it as a user-level skills-directory plugin; no marketplace registration or
+Git checkout is needed. Restart Claude Code, or run `/reload-plugins` in an
+existing session.
+
+To update the Claude plugin and CLI, rerun the command after publishing a new
+version. The installer only replaces a plugin directory it previously installed
+and refuses to overwrite local edits or unmanaged files. Preview the operations
+with:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install claude --dry-run
+npx decisiontrail connect claude --dry-run
 ```
 
-GitHub SSH access is required because the repository is private. Restart Claude
-Code after installation to load the new components.
+The older `decisiontrail install <opencode|claude>` command remains an alias for
+`connect`.
 
 ## Add project guidance
 

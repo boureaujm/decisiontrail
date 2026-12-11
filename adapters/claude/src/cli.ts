@@ -24,7 +24,8 @@ const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 
 const USAGE = `usage: decisiontrail <command> [options]
 
-install <opencode|claude> [--dry-run]
+connect <opencode|claude> [--dry-run]
+install <opencode|claude> [--dry-run] (alias)
 status
   search <query> [--section id] [--limit n]
   read <section/slug | section/slug.md>
@@ -198,7 +199,7 @@ function main(): void {
 
   let config: WikiConfig | undefined;
   try {
-    if (command === "install") {
+    if (command === "install" || command === "connect") {
       install(rest);
       return;
     }

@@ -803,112 +803,183 @@ function searchWiki(config, options) {
   }).sort((left, right) => Number(right.score) - Number(left.score) || String(left.path).localeCompare(String(right.path))).slice(0, limit);
 }
 // adapters/claude/src/installer.ts
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs6 from "node:fs";
 import os from "node:os";
 import path5 from "node:path";
-var SKILL_NAMES = {
-  "feedback-policy": "decisiontrail-feedback-policy",
-  "wiki-classify": "decisiontrail-wiki-classify"
-};
+var INSTALL_MARKER = ".decisiontrail-install.json";
+var PLUGIN_NAME = "decisiontrail";
 function filesIn(directory) {
   return fs6.readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name)).flatMap((entry) => {
     const full = path5.join(directory, entry.name);
     return entry.isDirectory() ? filesIn(full) : [full];
   });
 }
-function renameSkillReferences(content) {
-  let output = content;
-  for (const [from, to] of Object.entries(SKILL_NAMES)) {
-    output = output.replaceAll(from, to);
+function packageMetadata(packageRoot) {
+  const manifest = JSON.parse(fs6.readFileSync(path5.join(packageRoot, "package.json"), "utf8"));
+  if (typeof manifest.name !== "string" || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(manifest.name) || typeof manifest.version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(manifest.version)) {
+    throw new Error('package.json must define a valid npm name and version to use "connect".');
   }
-  return output;
+  return { name: manifest.name, version: manifest.version };
 }
-function renameSkillFrontmatter(content, name) {
-  const match = content.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?[\s\S]*)$/);
-  if (!match)
-    throw new Error(`Claude skill is missing YAML frontmatter: ${name}`);
-  const frontmatter = match[2].replace(/^name:\s*.*$/m, `name: ${name}`);
-  return `${match[1]}${frontmatter}${match[3]}`;
+function hash(content) {
+  return createHash("sha256").update(content).digest("hex");
 }
-function planClaudeAssets(packageRoot, homeDirectory = os.homedir()) {
+function relativePath(root, destination) {
+  const relative = path5.relative(root, destination);
+  if (relative === "" || relative === ".." || relative.startsWith(`..${path5.sep}`) || path5.isAbsolute(relative)) {
+    throw new Error(`Claude plugin file is outside its install directory: ${destination}`);
+  }
+  return relative.split(path5.sep).join("/");
+}
+function resolveRelative(root, relative) {
+  if (!relative || relative.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    throw new Error(`Invalid Claude plugin path in install marker: ${relative}`);
+  }
+  const resolved = path5.resolve(root, ...relative.split("/"));
+  if (relativePath(root, resolved) !== relative) {
+    throw new Error(`Invalid Claude plugin path in install marker: ${relative}`);
+  }
+  return resolved;
+}
+function pluginRootFromPlan(plan) {
+  const marker = plan.find((file) => path5.basename(file.path) === INSTALL_MARKER);
+  if (!marker)
+    throw new Error("Claude install plan is missing its ownership marker.");
+  return path5.dirname(marker.path);
+}
+function validateClaudeInstall(pluginRoot) {
+  let rootStat;
+  try {
+    rootStat = fs6.lstatSync(pluginRoot);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return false;
+    throw error;
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite existing Claude plugin path: ${pluginRoot}`);
+  }
+  const markerPath = path5.join(pluginRoot, INSTALL_MARKER);
+  let markerStat;
+  try {
+    markerStat = fs6.lstatSync(markerPath);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error(`Refusing to overwrite unmanaged Claude plugin directory: ${pluginRoot}`);
+    }
+    throw error;
+  }
+  if (!markerStat.isFile() || markerStat.isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite unmanaged Claude plugin directory: ${pluginRoot}`);
+  }
+  const marker = JSON.parse(fs6.readFileSync(markerPath, "utf8"));
+  const markerFiles = marker.files;
+  if (marker.managedBy !== PLUGIN_NAME || typeof marker.package !== "string" || markerFiles === null || typeof markerFiles !== "object" || Array.isArray(markerFiles)) {
+    throw new Error(`Refusing to overwrite unmanaged Claude plugin directory: ${pluginRoot}`);
+  }
+  const expectedFiles = markerFiles;
+  const expectedPaths = Object.keys(expectedFiles).sort();
+  const actualPaths = filesIn(pluginRoot).map((file) => relativePath(pluginRoot, file)).filter((file) => file !== INSTALL_MARKER).sort();
+  if (expectedPaths.length !== actualPaths.length || expectedPaths.some((file, index) => file !== actualPaths[index])) {
+    throw new Error(`Refusing to replace modified Claude plugin files: ${pluginRoot}`);
+  }
+  for (const relative of expectedPaths) {
+    const expectedHash = expectedFiles[relative];
+    const file = resolveRelative(pluginRoot, relative);
+    const stat = fs6.lstatSync(file);
+    if (typeof expectedHash !== "string" || !stat.isFile() || stat.isSymbolicLink() || hash(fs6.readFileSync(file, "utf8")) !== expectedHash) {
+      throw new Error(`Refusing to replace modified Claude plugin file: ${file}`);
+    }
+  }
+  return true;
+}
+function planClaudeAssets(packageRoot, homeDirectory = os.homedir(), configDirectory = process.env.CLAUDE_CONFIG_DIR || path5.join(homeDirectory, ".claude")) {
   const sourceRoot = path5.join(packageRoot, "adapters", "claude");
-  const groups = [
-    { source: "agents", destination: "agents", prefix: "decisiontrail-" },
-    { source: "commands", destination: "commands", prefix: "" },
-    { source: "skills", destination: "skills", prefix: "decisiontrail-" }
+  const metadata = packageMetadata(packageRoot);
+  const manifestPath = path5.join(sourceRoot, ".claude-plugin", "plugin.json");
+  if (!fs6.existsSync(manifestPath)) {
+    throw new Error(`Claude plugin manifest is missing: ${manifestPath}; run npm run build.`);
+  }
+  const pluginManifest = JSON.parse(fs6.readFileSync(manifestPath, "utf8"));
+  if (pluginManifest.name !== PLUGIN_NAME) {
+    throw new Error(`Claude plugin manifest must name "${PLUGIN_NAME}".`);
+  }
+  const pluginRoot = path5.join(path5.resolve(configDirectory), "skills", PLUGIN_NAME);
+  const plan = [
+    {
+      path: path5.join(pluginRoot, ".claude-plugin", "plugin.json"),
+      content: `${JSON.stringify({ ...pluginManifest, version: metadata.version }, null, 2)}
+`
+    }
   ];
-  const plan = [];
-  for (const group of groups) {
-    const sourceDirectory = path5.join(sourceRoot, group.source);
+  for (const directory of ["agents", "commands", "skills"]) {
+    const sourceDirectory = path5.join(sourceRoot, directory);
     if (!fs6.existsSync(sourceDirectory)) {
       throw new Error(`Claude adapter files are missing: ${sourceDirectory}; run npm run build.`);
     }
     for (const source of filesIn(sourceDirectory)) {
       const relative = path5.relative(sourceDirectory, source);
-      const firstPart = relative.split(path5.sep)[0];
-      const skillName = group.source === "skills" && firstPart ? SKILL_NAMES[firstPart] : undefined;
-      if (group.source === "skills" && !skillName) {
-        throw new Error(`Unsupported Claude skill: ${firstPart}`);
-      }
-      const destinationRelative = group.source === "skills" && firstPart ? path5.join(skillName, ...relative.split(path5.sep).slice(1)) : group.prefix && !path5.basename(relative).startsWith(group.prefix) ? path5.join(group.prefix + relative) : relative;
-      let content = fs6.readFileSync(source, "utf8");
-      content = renameSkillReferences(content);
-      if (group.source === "skills" && path5.basename(source) === "SKILL.md") {
-        content = renameSkillFrontmatter(content, skillName);
-      }
       plan.push({
-        path: path5.join(homeDirectory, ".claude", group.destination, destinationRelative),
-        content
+        path: path5.join(pluginRoot, directory, relative),
+        content: fs6.readFileSync(source, "utf8")
       });
     }
   }
-  return plan;
-}
-function conflictingFiles(plan) {
-  return plan.flatMap(({ path: destination, content }) => {
-    if (!fs6.existsSync(destination))
-      return [];
-    try {
-      return fs6.readFileSync(destination, "utf8") === content ? [] : [destination];
-    } catch {
-      return [destination];
+  const files = Object.fromEntries(plan.map((file) => [relativePath(pluginRoot, file.path), hash(file.content)]));
+  const marker = {
+    managedBy: PLUGIN_NAME,
+    package: `${metadata.name}@${metadata.version}`,
+    files
+  };
+  return [
+    ...plan,
+    {
+      path: path5.join(pluginRoot, INSTALL_MARKER),
+      content: `${JSON.stringify(marker, null, 2)}
+`
     }
-  });
+  ];
 }
 function installClaudeAssets(plan) {
-  const conflicts = conflictingFiles(plan);
-  if (conflicts.length) {
-    throw new Error(`Refusing to overwrite existing Claude files:
-${conflicts.join(`
-`)}`);
-  }
-  const installed = [];
-  const skipped = [];
+  const pluginRoot = pluginRootFromPlan(plan);
+  const updated = validateClaudeInstall(pluginRoot);
+  const parent = path5.dirname(pluginRoot);
+  fs6.mkdirSync(parent, { recursive: true, mode: 448 });
+  const stagingRoot = fs6.mkdtempSync(path5.join(parent, ".decisiontrail-install-"));
+  const incomingRoot = path5.join(stagingRoot, "incoming");
+  const backupRoot = path5.join(parent, `.decisiontrail-backup-${path5.basename(stagingRoot)}`);
+  let movedExisting = false;
   try {
     for (const { path: destination, content } of plan) {
-      if (fs6.existsSync(destination)) {
-        skipped.push(destination);
-        continue;
-      }
-      fs6.mkdirSync(path5.dirname(destination), { recursive: true, mode: 448 });
-      fs6.writeFileSync(destination, content, { encoding: "utf8", flag: "wx", mode: 384 });
-      installed.push(destination);
+      const stagedFile = path5.join(incomingRoot, ...relativePath(pluginRoot, destination).split("/"));
+      fs6.mkdirSync(path5.dirname(stagedFile), { recursive: true, mode: 448 });
+      fs6.writeFileSync(stagedFile, content, { encoding: "utf8", flag: "wx", mode: 384 });
     }
-  } catch (error) {
-    for (const destination of installed.reverse())
-      fs6.rmSync(destination, { force: true });
-    throw error;
+    if (updated) {
+      fs6.renameSync(pluginRoot, backupRoot);
+      movedExisting = true;
+    }
+    try {
+      fs6.renameSync(incomingRoot, pluginRoot);
+    } catch (error) {
+      if (movedExisting) {
+        try {
+          fs6.renameSync(backupRoot, pluginRoot);
+          movedExisting = false;
+        } catch (restoreError) {
+          throw new Error(`Claude plugin install failed; the previous plugin is preserved at ${backupRoot}: ${restoreError.message}`);
+        }
+      }
+      throw error;
+    }
+    if (movedExisting)
+      fs6.rmSync(backupRoot, { recursive: true, force: true });
+    return { installed: plan.length - 1, updated };
+  } finally {
+    fs6.rmSync(stagingRoot, { recursive: true, force: true });
   }
-  return { installed, skipped };
-}
-function repositorySpec(packageRoot) {
-  const manifest = JSON.parse(fs6.readFileSync(path5.join(packageRoot, "package.json"), "utf8"));
-  const repository = typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url;
-  if (!repository?.startsWith("git+")) {
-    throw new Error('package.json must define a Git repository URL to use "install".');
-  }
-  return repository.includes("#") ? repository : `${repository}#main`;
 }
 function run(command, args) {
   const result = spawnSync(command, args, { stdio: "inherit" });
@@ -920,36 +991,35 @@ function run(command, args) {
 }
 function installTarget(target, packageRoot, options = {}) {
   if (target !== "claude" && target !== "opencode") {
-    throw new Error("Usage: decisiontrail install <opencode|claude> [--dry-run].");
+    throw new Error("Usage: decisiontrail connect <opencode|claude> [--dry-run].");
   }
   const dryRun = options.dryRun ?? false;
   const runCommand = options.runCommand ?? run;
-  const source = repositorySpec(packageRoot);
+  const metadata = packageMetadata(packageRoot);
+  const packageVersion = `${metadata.name}@${metadata.version}`;
   if (target === "opencode") {
-    const command = ["plugin", "add", source];
+    const command = ["plugin", "add", `${metadata.name}@latest`];
     if (dryRun)
       return [`Would run: opencode ${command.join(" ")}`];
     runCommand("opencode", command);
-    return ["OpenCode plugin installed."];
+    return [`OpenCode plugin installed from npm package ${metadata.name}@latest.`];
   }
-  const plan = planClaudeAssets(packageRoot);
-  const conflicts = conflictingFiles(plan);
-  if (conflicts.length) {
-    throw new Error(`Refusing to overwrite existing Claude files:
-${conflicts.join(`
-`)}`);
-  }
+  const homeDirectory = options.homeDirectory ?? os.homedir();
+  const configDirectory = options.claudeConfigDirectory ?? process.env.CLAUDE_CONFIG_DIR ?? path5.join(homeDirectory, ".claude");
+  const plan = planClaudeAssets(packageRoot, homeDirectory, configDirectory);
+  const pluginRoot = pluginRootFromPlan(plan);
+  const updated = validateClaudeInstall(pluginRoot);
   if (dryRun) {
     return [
-      `Would run: npm install --global ${source}`,
-      `Would install ${plan.length} Claude files under ${path5.join(os.homedir(), ".claude")}.`
+      `Would run: npm install --global ${packageVersion}`,
+      `Would ${updated ? "update" : "install"} the Claude Code plugin under ${pluginRoot}.`
     ];
   }
-  runCommand("npm", ["install", "--global", source]);
+  runCommand("npm", ["install", "--global", packageVersion]);
   const result = installClaudeAssets(plan);
   return [
-    `Claude CLI installed globally from ${source}.`,
-    `Installed ${result.installed.length} Claude files; skipped ${result.skipped.length} identical files.`
+    `Claude Code plugin installed from npm package ${packageVersion}.`,
+    `${result.updated ? "Updated" : "Installed"} ${result.installed} plugin files under ${pluginRoot}.`
   ];
 }
 
@@ -957,7 +1027,8 @@ ${conflicts.join(`
 var PACKAGE_ROOT = path6.resolve(path6.dirname(fileURLToPath(import.meta.url)), "../../..");
 var USAGE = `usage: decisiontrail <command> [options]
 
-install <opencode|claude> [--dry-run]
+connect <opencode|claude> [--dry-run]
+install <opencode|claude> [--dry-run] (alias)
 status
   search <query> [--section id] [--limit n]
   read <section/slug | section/slug.md>
@@ -1091,7 +1162,7 @@ function main() {
   }
   let config;
   try {
-    if (command === "install") {
+    if (command === "install" || command === "connect") {
       install(rest);
       return;
     }

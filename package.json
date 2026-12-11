@@ -1,6 +1,9 @@
 {
   "name": "decisiontrail",
   "version": "0.1.0",
+  "engines": {
+    "node": ">=22"
+  },
   "description": "Project wiki tools, agents, commands, and skills for OpenCode and Claude Code",
   "repository": {
     "type": "git",
