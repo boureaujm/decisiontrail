@@ -517,7 +517,14 @@ function safePath(config, relative) {
   return resolveWikiPath(config, relative);
 }
 function lockIsStale(lockPath) {
-  const lockStat = fs5.lstatSync(lockPath);
+  let lockStat;
+  try {
+    lockStat = fs5.lstatSync(lockPath);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return false;
+    throw error;
+  }
   if (lockStat.isSymbolicLink() || !lockStat.isDirectory())
     throw new Error("Invalid wiki mutation lock.");
   const age = Date.now() - lockStat.mtimeMs;
