@@ -282,4 +282,29 @@ describe("decisiontrail installer", () => {
       }
     });
   }
+
+test("a failed Claude build preserves the previous generated adapter", () => {
+    const fixture = tmp();
+    fs.mkdirSync(path.join(fixture, "adapters"), { recursive: true });
+    for (const name of ["shared", "core", path.join("adapters", "claude")]) {
+      fs.cpSync(path.join(ROOT, name), path.join(fixture, name), { recursive: true });
+    }
+    fs.mkdirSync(path.join(fixture, "scripts"), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, "scripts", "build-claude.ts"), path.join(fixture, "scripts", "build-claude.ts"));
+    fs.copyFileSync(path.join(ROOT, "config.json"), path.join(fixture, "config.json"));
+    const cli = path.join(fixture, "adapters", "claude", "dist", "cli.js");
+    const previous = fs.readFileSync(cli, "utf8");
+    const emptyPath = path.join(fixture, "empty-path");
+    fs.mkdirSync(emptyPath);
+
+    const result = spawnSync(process.execPath, ["run", path.join(fixture, "scripts", "build-claude.ts")], {
+      cwd: fixture,
+      env: { ...process.env, PATH: emptyPath },
+      encoding: "utf8",
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(fs.readFileSync(cli, "utf8")).toBe(previous);
+  expect(fs.readdirSync(path.join(fixture, "adapters")).some((name) => name.startsWith(".claude-build-"))).toBe(false);
+});
 });

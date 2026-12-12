@@ -1,13 +1,25 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import plugin from "../adapters/opencode/index"
+import { readPage } from "../core/store"
 
+interface ToolDefinition {
+  name: string
+  description?: string
+  input?: { required?: string[] }
+  execute?: (input: Record<string, unknown>, context: Record<string, unknown>) => Promise<{ content: string }>
+}
 interface Collected {
-  tools: Array<{ name: string }>
+  tools: ToolDefinition[]
   skills: Array<{ id: string }>
   commands: Array<{ name: string; description?: string }>
+  permissionRequests: Array<Record<string, unknown>>
+  permissionAllowed: boolean
+  permissionHook?: (event: Record<string, any>) => Promise<void> | void
 }
 
 function makeContext(dir: string, collected: Collected) {
@@ -18,7 +30,7 @@ function makeContext(dir: string, collected: Collected) {
       transform: async (callback: (editor: any) => void) =>
         callback({
           namespace() {},
-          add(definition: { name: string }) {
+          add(definition: ToolDefinition) {
             collected.tools.push(definition)
           },
         }),
@@ -39,7 +51,20 @@ function makeContext(dir: string, collected: Collected) {
           },
         }),
     },
+    permission: {
+      async assert(request: Record<string, unknown>) {
+        collected.permissionRequests.push(request)
+        if (!collected.permissionAllowed) throw new Error("Permission denied")
+      },
+      async hook(_name: string, callback: (event: Record<string, any>) => Promise<void> | void) {
+        collected.permissionHook = callback
+      },
+    },
   }
+}
+
+function makeCollected(): Collected {
+  return { tools: [], skills: [], commands: [], permissionRequests: [], permissionAllowed: false }
 }
 
 const dirs: string[] = []
@@ -58,7 +83,7 @@ describe("plugin setup", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "memorize-setup-"))
     dirs.push(dir)
 
-    const collected: Collected = { tools: [], skills: [], commands: [] }
+    const collected = makeCollected()
     await plugin.setup(makeContext(dir, collected) as any)
 
     expect(collected.tools.map((tool) => tool.name)).toEqual([
@@ -88,7 +113,7 @@ describe("plugin setup", () => {
     dirs.push(dir)
 
     const namespaces: Array<{ name: string }> = []
-    const collected: Collected = { tools: [], skills: [], commands: [] }
+    const collected = makeCollected()
     const ctx = makeContext(dir, collected)
     const toolDomain = ctx.tool
     await plugin.setup({
@@ -107,5 +132,60 @@ describe("plugin setup", () => {
     } as any)
     void toolDomain
     expect(namespaces.map((namespace) => namespace.name)).toEqual(["wiki"])
+  })
+
+  test("requires native approval before direct overwrite and delete calls", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "memorize-approval-"))
+    dirs.push(dir)
+    const items = makeCollected()
+    await plugin.setup(makeContext(dir, items) as any)
+
+    const context = { sessionID: "session", agent: "build", messageID: "message", id: "call" }
+    const write = items.tools.find((tool) => tool.name === "write")!
+    const remove = items.tools.find((tool) => tool.name === "delete")!
+    await write.execute!({ section: "concepts", title: "Auth", body: "original" }, context)
+
+    await expect(
+      write.execute!({ section: "concepts", title: "Auth", body: "overwritten", mode: "overwrite" }, context),
+    ).rejects.toThrow("Permission denied")
+    await expect(remove.execute!({ refs: ["concepts/auth"] }, context)).rejects.toThrow("Permission denied")
+
+    expect(readPage(
+      { root: dir, directory: path.join(dir, "docs", ".wiki"), sections: [{ id: "adr", title: "ADRs" }, { id: "concepts", title: "Concepts" }] },
+      "concepts/auth",
+    ).body).toBe("original")
+    expect(items.permissionRequests.map((request) => request.action)).toEqual(["wiki_overwrite", "wiki_delete"])
+
+    const hook = items.permissionHook
+    expect(hook).toBeDefined()
+    for (const action of ["wiki_overwrite", "wiki_delete"]) {
+      const event = { action, effect: "allow", resources: ["docs/.wiki/concepts/auth.md"] }
+      await hook!(event)
+      expect(event.effect).toBe("ask")
+    }
+  })
+
+  test("rejects invalid CLI limit values with a usage error", () => {
+    const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../adapters/claude/src/cli.ts")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "memorize-cli-"))
+    dirs.push(dir)
+
+    for (const args of [
+      ["list", "--limit", "0"],
+      ["list", "--limit", "101"],
+      ["list", "--limit", "1.5"],
+      ["list", "--limit", "invalid"],
+      ["search", "token", "--limit", "51"],
+      ["search", "token", "--limit", "invalid"],
+    ]) {
+      const result = spawnSync(process.execPath, [cli, ...args], {
+        cwd: dir,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+        encoding: "utf8",
+      })
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain("decisiontrail:")
+      expect(result.stderr).toContain("usage: decisiontrail")
+    }
   })
 })

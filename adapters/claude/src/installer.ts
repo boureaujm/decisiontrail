@@ -14,7 +14,6 @@ export interface InstallFile {
 const INSTALL_MARKER = ".decisiontrail-install.json";
 const INSTALL_LOCK = ".decisiontrail-install.lock";
 const PLUGIN_NAME = "decisiontrail";
-const WINDOWS_SHELL_META = /[&|<>^()%!"\r\n]/;
 
 interface PackageMetadata {
   name: string;
@@ -332,14 +331,18 @@ export function installClaudeAssets(plan: InstallFile[]): { installed: number; u
 
 type CommandRunner = (command: string, args: string[]) => void;
 
+function windowsShellArgument(argument: string): string {
+  if (!/^[A-Za-z0-9_+./:@#=-]+$/.test(argument)) {
+    throw new Error("Installer argument cannot be represented safely by cmd.exe.");
+  }
+  return `"${argument}"`;
+}
+
 function run(command: string, args: string[]): void {
   const windows = process.platform === "win32";
-  if (windows && [command, ...args].some((argument) => WINDOWS_SHELL_META.test(argument))) {
-    throw new Error(`Refusing unsafe Windows installer argument for ${command}.`);
-  }
-  const result = spawnSync(command, args, {
+  const result = spawnSync(command, windows ? args.map(windowsShellArgument) : args, {
     stdio: "inherit",
-    ...(windows ? { shell: true } : {}),
+    shell: windows,
   });
   if (result.error) throw new Error(`Could not run ${command}: ${result.error.message}`);
   if (result.status !== 0) {
