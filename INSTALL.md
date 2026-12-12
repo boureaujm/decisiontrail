@@ -1,46 +1,57 @@
 # decisiontrail installation
 
-These instructions assume decisiontrail is hosted in the private repository
-`boureaujm/decisiontrail`. You need Git credentials that can access it.
+Requirements: Node.js 22 or newer, npm, and Claude Code or OpenCode installed.
+The `decisiontrail` package must be published to npm and reachable from the
+configured registry. No GitHub access or plugin marketplace is required.
 
 ## OpenCode
 
-Run the target-aware installer from the private repository:
+Run the installer:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install opencode
+npx decisiontrail connect opencode
 ```
 
-The installer runs `opencode plugin add` and adds decisiontrail to OpenCode's
-global configuration. To preview changes first, add `--dry-run`:
+The installer runs `opencode plugin add decisiontrail@latest` and adds the
+published npm package to OpenCode's global configuration. OpenCode checks and
+updates the unpinned package automatically. To preview changes first, add
+`--dry-run`:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install opencode --dry-run
+npx decisiontrail connect opencode --dry-run
 ```
 
 decisiontrail provides `wiki` tools and `/decisiontrail-*` commands.
 
 ## Claude Code
 
-Install the agents, commands, skills, and CLI directly; no Claude marketplace is
-required:
+Install the native Claude Code plugin and CLI:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install claude
+npx decisiontrail connect claude
 ```
 
-The installer globally installs the `decisiontrail` CLI from the same private
-repository and copies namespaced Claude components to the user-level
-`~/.claude/agents`, `~/.claude/commands`, and `~/.claude/skills` directories.
-It refuses to overwrite different files already at those destinations. Preview
-the operations with:
+The installer copies the plugin, its reference config, and a bundled CLI to
+`~/.claude/skills/decisiontrail`. Claude Code loads it as a user-level
+skills-directory plugin; the plugin invokes its CLI from that folder, so no
+global `decisiontrail` install or PATH entry is required. The `node` command must
+still be available to Claude Code's Bash shell. Restart Claude Code, or run
+`/reload-plugins` in an existing session.
+
+To update the Claude plugin and CLI, rerun the command after publishing a new
+version. The installer only replaces a plugin directory it previously installed
+and refuses to overwrite local edits or unmanaged files. Preview the operations
+with:
 
 ```sh
-npx --yes --package=git+ssh://git@github.com/boureaujm/decisiontrail.git#main -- decisiontrail install claude --dry-run
+npx decisiontrail connect claude --dry-run
 ```
 
-GitHub SSH access is required because the repository is private. Restart Claude
-Code after installation to load the new components.
+If an installation is interrupted, a later run may report the lock file path.
+Remove that file only after confirming no decisiontrail install is still running.
+
+The older `decisiontrail install <opencode|claude>` command remains an alias for
+`connect`.
 
 ## Add project guidance
 
@@ -71,11 +82,11 @@ Use the project wiki for concise, durable project knowledge.
 ```md
 ## Project wiki (decisiontrail)
 
-Use the decisiontrail CLI through Bash for concise, durable project knowledge.
-- Run `decisiontrail status` first; never assume the wiki path or sections.
-- Search with `decisiontrail search` before answering from or adding to the wiki.
-- Read relevant pages with `decisiontrail read`.
-- Write only with `decisiontrail write`; use `--mode create` for new pages and
+Use the bundled decisiontrail CLI through Bash for concise, durable project knowledge.
+- Run `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" status` first; never assume the wiki path or sections.
+- Search with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" search` before answering from or adding to the wiki.
+- Read relevant pages with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" read`.
+- Write only with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" write`; use `--mode create` for new pages and
   `--mode overwrite` or `--mode append` only when explicitly requested.
 - Use the configured section that fits: `adr`, `concepts`, `architecture`, or
   `feedback`.
@@ -134,15 +145,15 @@ project's `.gitignore`:
 If you configure a different wiki directory, ignore its `.index.json` path
 instead.
 
-## CLI examples
+## Claude CLI examples
 
-The Claude CLI commands are `status`, `search`, `read`, `list`, `write`,
-`index`, `delete`, and `audit`. For example:
+The bundled Claude CLI commands are `status`, `search`, `read`, `list`, `write`,
+`index`, `delete`, and `audit`. Run them through the plugin-local bundle:
 
 ```sh
-decisiontrail status
-decisiontrail search "deployment architecture"
-decisiontrail write --section concepts --title "Deployment overview" --mode create <<'EOF'
+node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" status
+node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" search "deployment architecture"
+node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" write --section concepts --title "Deployment overview" --mode create <<'EOF'
 Describe the durable deployment architecture here.
 EOF
 ```
