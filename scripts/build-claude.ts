@@ -17,21 +17,23 @@ for (const dir of ["agents", "commands", "skills", "dist"]) {
   fs.rmSync(path.join(CLAUDE, dir), { recursive: true, force: true })
 }
 
+const CLAUDE_CLI =
+  'node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js"'
 const WRITE_INSTRUCTION =
-  "Write with the body on stdin: `decisiontrail write --section <id> --title \"<title>\" --mode create <<'EOF' … EOF`; never write files directly."
+  `Write with the body on stdin: \`${CLAUDE_CLI} write --section <id> --title "<title>" --mode create <<'EOF' … EOF\`; never write files directly.`
 
 // Order matters: whole phrases before their constituent tool tokens.
 const REPLACEMENTS: Array<[string, string]> = [
   ["Use `wiki_write`; never write files directly.", WRITE_INSTRUCTION],
-  ["the `wiki` tools", "the `decisiontrail` CLI through Bash"],
-  ["the wiki read/list tools", "`decisiontrail read` and `decisiontrail list`"],
-  ["`wiki_status`", "`decisiontrail status`"],
-  ["`wiki_write`", "`decisiontrail write`"],
-  ["`wiki_read`", "`decisiontrail read`"],
-  ["`wiki_list`", "`decisiontrail list`"],
-  ["`wiki_search`", "`decisiontrail search`"],
-  ["`wiki_audit`", "`decisiontrail audit`"],
-  ["`wiki_delete`", "`decisiontrail delete`"],
+  ["the `wiki` tools", `the local \`${CLAUDE_CLI}\` CLI through Bash`],
+  ["the wiki read/list tools", `\`${CLAUDE_CLI} read\` and \`${CLAUDE_CLI} list\``],
+  ["`wiki_status`", `\`${CLAUDE_CLI} status\``],
+  ["`wiki_write`", `\`${CLAUDE_CLI} write\``],
+  ["`wiki_read`", `\`${CLAUDE_CLI} read\``],
+  ["`wiki_list`", `\`${CLAUDE_CLI} list\``],
+  ["`wiki_search`", `\`${CLAUDE_CLI} search\``],
+  ["`wiki_audit`", `\`${CLAUDE_CLI} audit\``],
+  ["`wiki_delete`", `\`${CLAUDE_CLI} delete\``],
 ]
 
 function applyReplacements(text: string): string {

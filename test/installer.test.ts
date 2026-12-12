@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,8 +15,8 @@ function tmp(): string {
   return dir;
 }
 
-function pluginRoot(home: string): string {
-  return path.join(home, ".claude", "skills", "decisiontrail");
+function pluginRoot(home: string, configDirectory = path.join(home, ".claude")): string {
+  return path.join(configDirectory, "skills", "decisiontrail");
 }
 
 function packageFixture(version: string, agentContent: string): string {
@@ -27,6 +28,9 @@ function packageFixture(version: string, agentContent: string): string {
     path.join(adapter, ".claude-plugin", "plugin.json"),
     JSON.stringify({ name: "decisiontrail", version }),
   );
+  fs.writeFileSync(path.join(adapter, "config.json"), JSON.stringify({ dir: ".wiki" }));
+  fs.mkdirSync(path.join(adapter, "dist"), { recursive: true });
+  fs.writeFileSync(path.join(adapter, "dist", "cli.js"), "bundled CLI\n");
   fs.mkdirSync(path.join(adapter, "agents"), { recursive: true });
   fs.writeFileSync(path.join(adapter, "agents", "wiki-librarian.md"), agentContent);
   fs.mkdirSync(path.join(adapter, "commands"), { recursive: true });
@@ -59,14 +63,19 @@ describe("decisiontrail installer", () => {
     const root = pluginRoot(home);
 
     expect(paths).toContain(path.join(root, ".claude-plugin", "plugin.json"));
+    expect(paths).toContain(path.join(root, "config.json"));
+    expect(paths).toContain(path.join(root, "dist", "cli.js"));
     expect(paths).toContain(path.join(root, "agents", "wiki-librarian.md"));
     expect(paths).toContain(path.join(root, "commands", "decisiontrail-add.md"));
     const skill = plan.find((file) =>
       file.path.endsWith(path.join("skills", "wiki-classify", "SKILL.md")),
     );
     expect(skill?.content).toContain("name: Wiki Classify");
+    const librarian = plan.find((file) => file.path.endsWith(path.join("agents", "wiki-librarian.md")));
+    expect(librarian?.content).toContain(
+      'node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" status',
+    );
     expect(paths.some((file) => file.endsWith(path.join(".claude-plugin", "marketplace.json")))).toBe(false);
-    expect(paths.some((file) => file.includes(`${path.sep}dist${path.sep}`))).toBe(false);
     expect(paths).toContain(path.join(root, ".decisiontrail-install.json"));
   });
 
@@ -190,7 +199,7 @@ describe("decisiontrail installer", () => {
     );
   });
 
-  test("dry-run reports npm-based host installation commands without running them", () => {
+  test("dry-run reports host installation paths without running commands", () => {
     const home = tmp();
     const runCommand = () => {
       throw new Error("dry-run must not execute host commands");
@@ -204,42 +213,69 @@ describe("decisiontrail installer", () => {
     });
 
     expect(opencode[0]).toBe("Would run: opencode plugin add decisiontrail@latest");
-    expect(claude[0]).toBe("Would run: npm install --global decisiontrail@0.1.0");
-    expect(claude[1]).toContain(path.join(home, ".claude", "skills", "decisiontrail"));
+    expect(claude[0]).toContain("Would install the Claude Code plugin and local CLI");
+    expect(claude[0]).toContain(path.join(home, ".claude", "skills", "decisiontrail"));
   });
 
-  test("installs the Claude CLI from npm and then installs its native plugin", () => {
+  test("installs Claude's local CLI bundle without running a global command", () => {
     const home = tmp();
-    const calls: Array<{ command: string; args: string[] }> = [];
+    const runCommand = () => {
+      throw new Error("Claude installation must not use a global command");
+    };
     const output = installTarget("claude", ROOT, {
       homeDirectory: home,
       claudeConfigDirectory: path.join(home, ".claude"),
-      runCommand: (command, args) => calls.push({ command, args }),
+      runCommand,
     });
 
-    expect(calls).toEqual([
-      { command: "npm", args: ["install", "--global", "decisiontrail@0.1.0"] },
-    ]);
+    expect(fs.existsSync(path.join(pluginRoot(home), "config.json"))).toBe(true);
+    expect(fs.existsSync(path.join(pluginRoot(home), "dist", "cli.js"))).toBe(true);
     expect(fs.existsSync(path.join(pluginRoot(home), ".claude-plugin", "plugin.json"))).toBe(true);
-    expect(output[0]).toContain("decisiontrail@0.1.0");
+    expect(output[0]).toContain("local CLI");
+  });
+
+  test("runs wiki commands from the installed Claude CLI bundle and config", () => {
+    const home = tmp();
+    const configDirectory = path.join(home, "claude-config");
+    const project = tmp();
+    installClaudeAssets(planClaudeAssets(ROOT, home, configDirectory));
+    const localCli = path.join(pluginRoot(home, configDirectory), "dist", "cli.js");
+    const result = spawnSync(
+      "node",
+      [localCli, "status"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          CLAUDE_CONFIG_DIR: configDirectory,
+          CLAUDE_PROJECT_DIR: project,
+        },
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout.length).toBeGreaterThan(0);
+
+    const connect = spawnSync("node", [localCli, "connect", "claude", "--dry-run"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CLAUDE_CONFIG_DIR: configDirectory,
+        CLAUDE_PROJECT_DIR: project,
+      },
+    });
+    expect(connect.status).toBe(1);
+    expect(connect.stderr).toContain("must be run through npx decisiontrail");
   });
 
   if (process.platform === "win32") {
-    test("runs native .cmd shims for OpenCode and npm", () => {
+    test("runs the native OpenCode .cmd shim", () => {
       const bin = tmp();
-      const home = tmp();
       fs.writeFileSync(path.join(bin, "opencode.cmd"), "@echo off\r\nexit /b 0\r\n");
-      fs.writeFileSync(path.join(bin, "npm.cmd"), "@echo off\r\nexit /b 0\r\n");
       const previousPath = process.env.PATH;
       process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
       try {
         expect(installTarget("opencode", ROOT)[0]).toContain("OpenCode plugin installed");
-        expect(
-          installTarget("claude", ROOT, {
-            homeDirectory: home,
-            claudeConfigDirectory: path.join(home, ".claude"),
-          })[0],
-        ).toContain("Claude Code plugin installed");
       } finally {
         if (previousPath === undefined) delete process.env.PATH;
         else process.env.PATH = previousPath;

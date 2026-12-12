@@ -941,6 +941,18 @@ function planClaudeAssets(packageRoot, homeDirectory = os.homedir(), configDirec
 `
     }
   ];
+  for (const [source, relative] of [
+    [path5.join(sourceRoot, "config.json"), "config.json"],
+    [path5.join(sourceRoot, "dist", "cli.js"), path5.join("dist", "cli.js")]
+  ]) {
+    if (!fs6.existsSync(source)) {
+      throw new Error(`Claude CLI bundle file is missing: ${source}; run npm run build.`);
+    }
+    plan.push({
+      path: path5.join(pluginRoot, relative),
+      content: fs6.readFileSync(source, "utf8")
+    });
+  }
   for (const directory of ["agents", "commands", "skills"]) {
     const sourceDirectory = path5.join(sourceRoot, directory);
     if (!fs6.existsSync(sourceDirectory)) {
@@ -1051,7 +1063,6 @@ function installTarget(target, packageRoot, options = {}) {
   const dryRun = options.dryRun ?? false;
   const runCommand = options.runCommand ?? run;
   const metadata = packageMetadata(packageRoot);
-  const packageVersion = `${metadata.name}@${metadata.version}`;
   if (target === "opencode") {
     const command = ["plugin", "add", `${metadata.name}@latest`];
     if (dryRun)
@@ -1066,23 +1077,20 @@ function installTarget(target, packageRoot, options = {}) {
   if (dryRun) {
     const updated = validateClaudeInstall(pluginRoot);
     return [
-      `Would run: npm install --global ${packageVersion}`,
-      `Would ${updated ? "update" : "install"} the Claude Code plugin under ${pluginRoot}.`
+      `Would ${updated ? "update" : "install"} the Claude Code plugin and local CLI under ${pluginRoot}.`
     ];
   }
   return withClaudeInstallLock(pluginRoot, () => {
     validateClaudeInstall(pluginRoot);
-    runCommand("npm", ["install", "--global", packageVersion]);
     const result = installClaudeAssetsLocked(plan);
     return [
-      `Claude Code plugin installed from npm package ${packageVersion}.`,
+      "Claude Code plugin and local CLI installed.",
       `${result.updated ? "Updated" : "Installed"} ${result.installed} plugin files under ${pluginRoot}.`
     ];
   });
 }
 
 // adapters/claude/src/cli.ts
-var PACKAGE_ROOT = path6.resolve(path6.dirname(fileURLToPath(import.meta.url)), "../../..");
 var USAGE = `usage: decisiontrail <command> [options]
 
 connect <opencode|claude> [--dry-run]
@@ -1098,6 +1106,19 @@ status
   audit`;
 
 class UsageError extends Error {
+}
+function packageRoot() {
+  let directory = path6.dirname(fileURLToPath(import.meta.url));
+  for (let depth = 0;depth < 6; depth++) {
+    if (fs7.existsSync(path6.join(directory, "package.json")) && fs7.existsSync(path6.join(directory, "adapters", "claude"))) {
+      return directory;
+    }
+    const parent = path6.dirname(directory);
+    if (parent === directory)
+      break;
+    directory = parent;
+  }
+  throw new UsageError("connect and install must be run through npx decisiontrail from the npm package.");
 }
 function parseArgs(argv) {
   const positional = [];
@@ -1145,7 +1166,7 @@ function install(args) {
   const unknown = flags.find((flag) => flag !== "--dry-run");
   if (unknown)
     throw new UsageError(`unknown install option "${unknown}".`);
-  for (const line of installTarget(target, PACKAGE_ROOT, {
+  for (const line of installTarget(target, packageRoot(), {
     dryRun: flags.includes("--dry-run")
   })) {
     console.log(line);

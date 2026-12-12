@@ -204,6 +204,19 @@ export function planClaudeAssets(
     },
   ];
 
+  for (const [source, relative] of [
+    [path.join(sourceRoot, "config.json"), "config.json"],
+    [path.join(sourceRoot, "dist", "cli.js"), path.join("dist", "cli.js")],
+  ]) {
+    if (!fs.existsSync(source)) {
+      throw new Error(`Claude CLI bundle file is missing: ${source}; run npm run build.`);
+    }
+    plan.push({
+      path: path.join(pluginRoot, relative),
+      content: fs.readFileSync(source, "utf8"),
+    });
+  }
+
   for (const directory of ["agents", "commands", "skills"]) {
     const sourceDirectory = path.join(sourceRoot, directory);
     if (!fs.existsSync(sourceDirectory)) {
@@ -350,7 +363,6 @@ export function installTarget(
   const dryRun = options.dryRun ?? false;
   const runCommand = options.runCommand ?? run;
   const metadata = packageMetadata(packageRoot);
-  const packageVersion = `${metadata.name}@${metadata.version}`;
 
   if (target === "opencode") {
     const command = ["plugin", "add", `${metadata.name}@latest`];
@@ -369,17 +381,15 @@ export function installTarget(
   if (dryRun) {
     const updated = validateClaudeInstall(pluginRoot);
     return [
-      `Would run: npm install --global ${packageVersion}`,
-      `Would ${updated ? "update" : "install"} the Claude Code plugin under ${pluginRoot}.`,
+      `Would ${updated ? "update" : "install"} the Claude Code plugin and local CLI under ${pluginRoot}.`,
     ];
   }
 
   return withClaudeInstallLock(pluginRoot, () => {
     validateClaudeInstall(pluginRoot);
-    runCommand("npm", ["install", "--global", packageVersion]);
     const result = installClaudeAssetsLocked(plan);
     return [
-      `Claude Code plugin installed from npm package ${packageVersion}.`,
+      "Claude Code plugin and local CLI installed.",
       `${result.updated ? "Updated" : "Installed"} ${result.installed} plugin files under ${pluginRoot}.`,
     ];
   });

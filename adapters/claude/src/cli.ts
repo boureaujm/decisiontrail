@@ -20,8 +20,6 @@ import {
 } from "../../../core/index";
 import { installTarget } from "./installer";
 
-const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-
 const USAGE = `usage: decisiontrail <command> [options]
 
 connect <opencode|claude> [--dry-run]
@@ -37,6 +35,22 @@ status
   audit`;
 
 class UsageError extends Error {}
+
+function packageRoot(): string {
+  let directory = path.dirname(fileURLToPath(import.meta.url));
+  for (let depth = 0; depth < 6; depth++) {
+    if (
+      fs.existsSync(path.join(directory, "package.json")) &&
+      fs.existsSync(path.join(directory, "adapters", "claude"))
+    ) {
+      return directory;
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  throw new UsageError("connect and install must be run through npx decisiontrail from the npm package.");
+}
 
 function parseArgs(argv: string[]): {
   positional: string[];
@@ -103,7 +117,7 @@ function install(args: string[]): void {
   const [target, ...flags] = args;
   const unknown = flags.find((flag) => flag !== "--dry-run");
   if (unknown) throw new UsageError(`unknown install option "${unknown}".`);
-  for (const line of installTarget(target, PACKAGE_ROOT, {
+  for (const line of installTarget(target, packageRoot(), {
     dryRun: flags.includes("--dry-run"),
   })) {
     console.log(line);
