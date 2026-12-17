@@ -33,11 +33,10 @@ describe("resolveConfig", () => {
     ])
   })
 
-  test("keeps the legacy .opencode/memorize.json override as a fallback", () => {
+  test("uses .decisiontrail.json as the project config override", () => {
     const dir = tmp()
-    fs.mkdirSync(path.join(dir, ".opencode"), { recursive: true })
     fs.writeFileSync(
-      path.join(dir, ".opencode", "memorize.json"),
+      path.join(dir, ".decisiontrail.json"),
       JSON.stringify({ dir: "knowledge" }),
       "utf8",
     )
@@ -46,7 +45,7 @@ describe("resolveConfig", () => {
     expect(config.sections).toHaveLength(4)
   })
 
-  test("prefers .memorize.json while retaining missing keys from the legacy override", () => {
+  test("ignores the removed memorize config filenames", () => {
     const dir = tmp()
     fs.mkdirSync(path.join(dir, ".opencode"), { recursive: true })
     fs.writeFileSync(
@@ -56,13 +55,13 @@ describe("resolveConfig", () => {
     )
     fs.writeFileSync(
       path.join(dir, ".memorize.json"),
-      JSON.stringify({ root: "./notes" }),
+      JSON.stringify({ root: "./old-notes" }),
       "utf8",
     )
 
     const config = resolveConfig({}, dir, REFERENCE)
-    expect(config.root).toBe(path.resolve(dir, "notes"))
-    expect(config.directory).toBe(path.resolve(dir, "notes", "legacy-knowledge"))
+    expect(config.root).toBe(path.resolve(dir, "docs"))
+    expect(config.directory).toBe(path.resolve(dir, "docs", ".wiki"))
   })
 
   test("plugin options take highest precedence", () => {
