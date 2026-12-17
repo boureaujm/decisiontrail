@@ -96,8 +96,8 @@ Use the bundled decisiontrail CLI through Bash for concise, durable project know
 
 ## Configure the project wiki
 
-Create `.memorize.json` at the consuming project's root. Omitted values use
-the defaults shown here:
+Create `.decisiontrail.json` at the consuming project's root. Omitted values
+use the defaults shown here:
 
 ```json
 {
@@ -130,9 +130,8 @@ the defaults shown here:
 
 `root` is resolved from the project directory. `dir` must be one directory
 name. `sections` replaces the default section list when provided.
-`.opencode/memorize.json` remains supported as a lower-priority legacy
-fallback; `.memorize.json` overrides it per key. OpenCode plugin options in
-`opencode.json` have the highest precedence.
+`.decisiontrail.json` overrides the reference config per key. OpenCode plugin
+options in `opencode.json` have the highest precedence.
 
 The wiki defaults to `docs/.wiki`. Its `.index.json` file is a rebuildable
 search cache. For the default `.wiki` directory, add this to the consuming

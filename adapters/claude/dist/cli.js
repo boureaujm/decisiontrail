@@ -148,11 +148,9 @@ function resolveConfig(options, projectDirectory, referenceFile) {
   if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options))) {
     invalid("opencode.json", "plugin options must be an object.");
   }
-  const legacyProjectConfig = path.join(projectDirectory, ".opencode", "memorize.json");
-  const projectConfig = path.join(projectDirectory, ".memorize.json");
+  const projectConfig = path.join(projectDirectory, ".decisiontrail.json");
   const merged = merge([
     { file: referenceFile },
-    { file: legacyProjectConfig },
     { file: projectConfig }
   ]);
   for (const [key, value] of Object.entries(options ?? {})) {

@@ -173,10 +173,9 @@ function resolveSections(merged: Map<string, { value: unknown; source: string }>
 
 /**
  * Resolve the wiki layout for one project. Layers, lowest precedence first:
- * the plugin's own `config.json`, the legacy `.opencode/memorize.json`, the
- * project's `.memorize.json`, then `opencode.json` plugin options. Paths resolve
- * against the project directory, so every project keeps its own wiki under a
- * shared plugin.
+ * the plugin's own `config.json`, the project's `.decisiontrail.json`, then
+ * `opencode.json` plugin options. Paths resolve against the project directory,
+ * so every project keeps its own wiki under a shared plugin.
  */
 export function resolveConfig(options: unknown, projectDirectory: string | undefined, referenceFile: string): WikiConfig {
   if (!projectDirectory) invalid("config", "No project directory was provided.")
@@ -184,11 +183,9 @@ export function resolveConfig(options: unknown, projectDirectory: string | undef
     invalid("opencode.json", "plugin options must be an object.")
   }
 
-  const legacyProjectConfig = path.join(projectDirectory, ".opencode", "memorize.json")
-  const projectConfig = path.join(projectDirectory, ".memorize.json")
+  const projectConfig = path.join(projectDirectory, ".decisiontrail.json")
   const merged = merge([
     { file: referenceFile },
-    { file: legacyProjectConfig },
     { file: projectConfig },
   ])
   for (const [key, value] of Object.entries((options ?? {}) as Options)) {

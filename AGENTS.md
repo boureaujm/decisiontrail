@@ -34,11 +34,10 @@ npm run build   # generate Claude surface + build adapters/claude/dist/cli.js
 `resolveConfig(options, projectDirectory, referenceFile)` — the reference config path is passed explicitly by each adapter (the OpenCode adapter points at the repo-root `config.json`; the CLI points at `adapters/claude/config.json` next to its bundle). Layers, lowest precedence first, key-by-key:
 
 1. the reference `config.json` (sections: `adr`, `concepts`, `architecture`, `feedback`)
-2. the legacy project `.opencode/memorize.json`
-3. the project `.memorize.json`
-4. OpenCode plugin options in `opencode.json`
+2. the project `.decisiontrail.json`
+3. OpenCode plugin options in `opencode.json`
 
-Project directory comes from `ctx.location.directory` (OpenCode) or `CLAUDE_PROJECT_DIR` / `cwd` (Claude). Allowed keys are exactly `root`, `dir`, `sections`; `dir` must be a single directory name. The neutral file wins over the legacy file per key, and the legacy file remains a fallback for existing projects.
+Project directory comes from `ctx.location.directory` (OpenCode) or `CLAUDE_PROJECT_DIR` / `cwd` (Claude). Allowed keys are exactly `root`, `dir`, `sections`; `dir` must be a single directory name. The project config overrides the reference config per key; OpenCode plugin options have the highest precedence.
 
 ## Wiki data model
 
