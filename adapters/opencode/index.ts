@@ -236,7 +236,7 @@ async function registerCommands(ctx: any, root: string): Promise<void> {
         name,
         description: frontmatter.description,
         execute: async ({ sessionID, prompt, delivery }) => {
-          await ctx.session.prompt({ sessionID, text: { text: `${role}${content}\n\n${prompt.text}`, delivery } })
+          await ctx.session.prompt({ ...prompt, sessionID, text: `${role}${content}\n\n${prompt.text}`, delivery })
         },
       })
     }

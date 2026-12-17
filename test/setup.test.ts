@@ -13,10 +13,20 @@ interface ToolDefinition {
   input?: { required?: string[] }
   execute?: (input: Record<string, unknown>, context: Record<string, unknown>) => Promise<{ content: string }>
 }
+interface CommandDefinition {
+  name: string
+  description?: string
+  execute?: (input: {
+    sessionID: string
+    prompt: { text: string; [key: string]: unknown }
+    delivery: "steer" | "queue"
+  }) => Promise<void>
+}
 interface Collected {
   tools: ToolDefinition[]
   skills: Array<{ id: string }>
-  commands: Array<{ name: string; description?: string }>
+  commands: CommandDefinition[]
+  promptCalls: Array<Record<string, unknown>>
   permissionRequests: Array<Record<string, unknown>>
   permissionAllowed: boolean
   permissionHook?: (event: Record<string, any>) => Promise<void> | void
@@ -26,6 +36,11 @@ function makeContext(dir: string, collected: Collected) {
   return {
     options: {},
     location: { directory: dir },
+    session: {
+      async prompt(input: Record<string, unknown>) {
+        collected.promptCalls.push(input)
+      },
+    },
     tool: {
       transform: async (callback: (editor: any) => void) =>
         callback({
@@ -46,7 +61,7 @@ function makeContext(dir: string, collected: Collected) {
     command: {
       transform: async (callback: (editor: any) => void) =>
         callback({
-          add(definition: { name: string; description?: string }) {
+          add(definition: CommandDefinition) {
             collected.commands.push(definition)
           },
         }),
@@ -64,7 +79,7 @@ function makeContext(dir: string, collected: Collected) {
 }
 
 function makeCollected(): Collected {
-  return { tools: [], skills: [], commands: [], permissionRequests: [], permissionAllowed: false }
+  return { tools: [], skills: [], commands: [], promptCalls: [], permissionRequests: [], permissionAllowed: false }
 }
 
 const dirs: string[] = []
@@ -106,6 +121,26 @@ describe("plugin setup", () => {
       "decisiontrail-delete",
       "decisiontrail-search",
     ])
+  })
+
+  test("forwards command prompts with string text, attachments, and delivery", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "memorize-command-"))
+    dirs.push(dir)
+    const items = makeCollected()
+    await plugin.setup(makeContext(dir, items) as any)
+
+    const files = [{ uri: "file:///project/context.md" }]
+    await items.commands.find((command) => command.name === "decisiontrail-audit")!.execute!({
+      sessionID: "session",
+      prompt: { text: "Additional context", files },
+      delivery: "queue",
+    })
+
+    const call = items.promptCalls[0]
+    expect(typeof call.text).toBe("string")
+    expect(call.text).toContain("Audit the configured project wiki")
+    expect(call.text).toContain("Additional context")
+    expect(call).toMatchObject({ sessionID: "session", files, delivery: "queue" })
   })
 
   test("registers tools under the wiki namespace", async () => {
