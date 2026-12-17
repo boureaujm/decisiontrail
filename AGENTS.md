@@ -55,6 +55,6 @@ Project directory comes from `ctx.location.directory` (OpenCode) or `CLAUDE_PROJ
 
 ## Publishing
 
-The package name is `decisiontrail`, with `exports["."]` pointing to `adapters/opencode/index.ts` and `bin.decisiontrail` pointing to `adapters/claude/dist/cli.js`. While the GitHub repository is private, invoke it through an authenticated Git package spec; a bare `npx decisiontrail` requires a registry publication. `files` restricts the tarball to `core/`, `shared/`, `adapters/`, `config.json`, and `INSTALL.md`.
+The package name is `decisiontrail`, with `exports["."]` pointing to `adapters/opencode/index.ts` and `bin.decisiontrail` pointing to `adapters/claude/dist/cli.js`. The package is published on npm. `files` restricts the tarball to `core/`, `shared/`, `adapters/`, `config.json`, and `INSTALL.md`.
 
 Keep the `bin.decisiontrail` path free of a leading `./`; npm 11 warns while normalizing that prefix during publish dry-runs.

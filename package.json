@@ -7,7 +7,7 @@
   "description": "Project wiki tools, agents, commands, and skills for OpenCode and Claude Code",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/boureaujm/decisiontrail.git"
+    "url": "git+https://github.com/boureaujm/decisiontrail.git"
   },
   "type": "module",
   "exports": {
