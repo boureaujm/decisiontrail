@@ -38,6 +38,19 @@ global `decisiontrail` install or PATH entry is required. The `node` command mus
 still be available to Claude Code's Bash shell. Restart Claude Code, or run
 `/reload-plugins` in an existing session.
 
+The plugin also registers a `Stop` hook (`adapters/claude/hooks/hooks.json`) that
+runs `decisiontrail stop-hook` at the end of each agent turn. `Stop` was chosen
+over `SessionEnd` because only `Stop` can feed an instruction back into a still-active
+turn (via its `block` decision) so the agent itself can judge what happened and call
+`decisiontrail write`; `SessionEnd` fires after the conversation has ended, cannot
+prompt the agent to act, and has a very short default timeout (~1.5s, which
+`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` can extend, but only via host
+configuration the plugin does not control). The hook asks the agent to capture
+durable knowledge (an ADR, a concept, an architecture note, durable feedback) through
+the normal `search` then `write --mode create` flow, or do nothing if there is
+nothing to capture; it never writes the wiki itself. It reads `stop_hook_active`
+from the hook's JSON input to avoid re-blocking its own turn.
+
 To update the Claude plugin and CLI, rerun the command after publishing a new
 version. The installer only replaces a plugin directory it previously installed
 and refuses to overwrite local edits or unmanaged files. Preview the operations

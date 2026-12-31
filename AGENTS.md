@@ -7,7 +7,7 @@
 - `core/` — the wiki engine (`config.ts`, `store.ts`, `parse.ts`, `search.ts`, `wiki-index.ts`, `cache.ts`). Platform-agnostic, no plugin imports. `core/index.ts` is the only public surface; adapters and tests import from there, never from the individual modules.
 - `shared/` — canonical markdown (`agents/`, `commands/`, `skills/`). Single source of truth, written in OpenCode `wiki_*` form.
 - `adapters/opencode/index.ts` — OpenCode plugin entry (`@opencode/plugin`), registers `wiki`-namespace tools, skills, and `/decisiontrail-*` commands, reading markdown from `shared/` at runtime.
-- `adapters/claude/` — Claude Code plugin (`.claude-plugin`) plus the `decisiontrail` CLI (`src/cli.ts` → built `dist/cli.js`).
+- `adapters/claude/` — Claude Code plugin (`.claude-plugin`) plus the `decisiontrail` CLI (`src/cli.ts` → built `dist/cli.js`). `hooks/hooks.json` registers a `Stop` hook (`decisiontrail stop-hook`) that nudges the agent to capture durable knowledge at the end of each turn; hand-maintained like `src/`, not generated.
 - `scripts/build-claude.ts` — derives the Claude surface from `shared/`.
 - `config.json` — reference config (default sections), one copy at the repo root.
 

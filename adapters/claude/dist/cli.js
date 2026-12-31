@@ -1095,7 +1095,7 @@ function planClaudeAssets(packageRoot, homeDirectory = os.homedir(), configDirec
       content: fs6.readFileSync(source, "utf8")
     });
   }
-  for (const directory of ["agents", "commands", "skills"]) {
+  for (const directory of ["agents", "commands", "skills", "hooks"]) {
     const sourceDirectory = path5.join(sourceRoot, directory);
     if (!fs6.existsSync(sourceDirectory)) {
       throw new Error(`Claude adapter files are missing: ${sourceDirectory}; run npm run build.`);
@@ -1248,7 +1248,9 @@ status
         [--tags a,b] [--sources a,b] [--related a,b] [--slug s]    body on stdin
   index [--section id]
   delete <path.md> [more paths...]
-  audit`;
+  audit
+  stop-hook (invoked by the Claude Code Stop hook; reads hook JSON on stdin)`;
+var CLI_INVOCATION = 'node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js"';
 
 class UsageError extends Error {
 }
@@ -1387,6 +1389,33 @@ ${page.body}`;
       throw new UsageError(`unknown command "${command}".`);
   }
 }
+function stopHook() {
+  let raw = "";
+  try {
+    raw = fs7.readFileSync(0, "utf8");
+  } catch {
+    raw = "";
+  }
+  let input = {};
+  try {
+    input = raw ? JSON.parse(raw) : {};
+  } catch {
+    return;
+  }
+  if (input.stop_hook_active)
+    return;
+  const reason = [
+    "Before finishing, check whether this turn produced durable project knowledge worth",
+    "recording in the wiki: a decision with rationale (ADR), a concept worth explaining,",
+    "an architecture change, or a durable feedback/preference.",
+    `If so, run \`${CLI_INVOCATION} status\` for the configured sections, search first with`,
+    `\`${CLI_INVOCATION} search "<topic>"\` to avoid duplicating an existing page, then capture`,
+    `it concisely with \`${CLI_INVOCATION} write --section <id> --title "<title>" --mode create\``,
+    "(page body on stdin). Never write wiki files directly.",
+    "If nothing durable happened this turn, do nothing and invent nothing."
+  ].join(" ");
+  console.log(JSON.stringify({ decision: "block", reason }));
+}
 function main() {
   const [command, ...rest] = process.argv.slice(2);
   if (!command || command === "help" || command === "--help") {
@@ -1397,6 +1426,10 @@ function main() {
   try {
     if (command === "install" || command === "connect") {
       install(rest);
+      return;
+    }
+    if (command === "stop-hook") {
+      stopHook();
       return;
     }
     const { positional, flags } = parseArgs(rest);
