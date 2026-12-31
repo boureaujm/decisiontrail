@@ -32,7 +32,12 @@ status
         [--tags a,b] [--sources a,b] [--related a,b] [--slug s]    body on stdin
   index [--section id]
   delete <path.md> [more paths...]
-  audit`;
+  audit
+  stop-hook (invoked by the Claude Code Stop hook; reads hook JSON on stdin)`;
+
+// Claude Code's own CLI invocation form, as used throughout the bundled
+// agents/commands/skills (see scripts/build-claude.ts's CLAUDE_CLI constant).
+const CLI_INVOCATION = 'node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js"';
 
 class UsageError extends Error {}
 
@@ -210,6 +215,47 @@ function run(
   }
 }
 
+// Claude Code's Stop hook input (JSON on stdin); only the field we need.
+interface StopHookInput {
+  stop_hook_active?: boolean;
+}
+
+// Invoked as the plugin's Stop hook (see adapters/claude/hooks/hooks.json), once per
+// agent turn. The CLI itself can only detect, not judge, durable knowledge, so this
+// asks the agent — which just saw the turn's work — to capture it through the normal
+// `write` command, or do nothing. `stop_hook_active` is Claude Code's own signal that
+// this Stop event was caused by this hook's own prior block; honoring it stops the
+// hook from blocking the agent's turn forever.
+function stopHook(): void {
+  let raw = "";
+  try {
+    raw = fs.readFileSync(0, "utf8");
+  } catch {
+    raw = "";
+  }
+
+  let input: StopHookInput = {};
+  try {
+    input = raw ? (JSON.parse(raw) as StopHookInput) : {};
+  } catch {
+    return; // malformed hook input: say nothing rather than guess
+  }
+  if (input.stop_hook_active) return;
+
+  const reason = [
+    "Before finishing, check whether this turn produced durable project knowledge worth",
+    "recording in the wiki: a decision with rationale (ADR), a concept worth explaining,",
+    "an architecture change, or a durable feedback/preference.",
+    `If so, run \`${CLI_INVOCATION} status\` for the configured sections, search first with`,
+    `\`${CLI_INVOCATION} search "<topic>"\` to avoid duplicating an existing page, then capture`,
+    `it concisely with \`${CLI_INVOCATION} write --section <id> --title "<title>" --mode create\``,
+    "(page body on stdin). Never write wiki files directly.",
+    "If nothing durable happened this turn, do nothing and invent nothing.",
+  ].join(" ");
+
+  console.log(JSON.stringify({ decision: "block", reason }));
+}
+
 function main(): void {
   const [command, ...rest] = process.argv.slice(2);
   if (!command || command === "help" || command === "--help") {
@@ -221,6 +267,10 @@ function main(): void {
   try {
     if (command === "install" || command === "connect") {
       install(rest);
+      return;
+    }
+    if (command === "stop-hook") {
+      stopHook();
       return;
     }
     const { positional, flags } = parseArgs(rest);

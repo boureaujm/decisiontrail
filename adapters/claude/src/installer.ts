@@ -216,7 +216,7 @@ export function planClaudeAssets(
     });
   }
 
-  for (const directory of ["agents", "commands", "skills"]) {
+  for (const directory of ["agents", "commands", "skills", "hooks"]) {
     const sourceDirectory = path.join(sourceRoot, directory);
     if (!fs.existsSync(sourceDirectory)) {
       throw new Error(`Claude adapter files are missing: ${sourceDirectory}; run npm run build.`);
