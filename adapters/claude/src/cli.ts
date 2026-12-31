@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   auditWiki,
   deletePages,
+  diagnoseWiki,
   flushWikiIndexPersistence,
   listPages,
   readPage,
@@ -33,6 +34,7 @@ status
   index [--section id]
   delete <path.md> [more paths...]
   audit
+  doctor
   stop-hook (invoked by the Claude Code Stop hook; reads hook JSON on stdin)`;
 
 // Claude Code's own CLI invocation form, as used throughout the bundled
@@ -209,6 +211,9 @@ function run(
 
     case "audit":
       return json(auditWiki(config));
+
+    case "doctor":
+      return json(diagnoseWiki(config));
 
     default:
       throw new UsageError(`unknown command "${command}".`);

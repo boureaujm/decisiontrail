@@ -53,6 +53,15 @@ export interface WikiIndexState {
   inbound: Map<string, Set<string>>
 }
 
+/** Coarse, read-only health of the persisted `.index.json` cache file, without rebuilding it. */
+export interface IndexFileHealth {
+  path: string
+  exists: boolean
+  valid: boolean
+  pageCount: number
+  generated: string | null
+}
+
 const STATES = new Map<string, WikiIndexState>()
 const MAX_PROJECT_INDEXES = 32
 const PERSIST_DEBOUNCE_MS = 100
@@ -152,6 +161,37 @@ function loadIndex(config: WikiConfig): WikiIndex {
     return { version: INDEX_VERSION, generated: (parsed as { generated?: unknown }).generated as string ?? "", pages }
   } catch {
     return { version: INDEX_VERSION, generated: "", pages: {} }
+  }
+}
+
+/**
+ * Report whether the on-disk index cache exists and parses to the expected shape,
+ * without loading, repairing, or rebuilding it. Used by diagnostics; never call
+ * this where a usable index is actually needed (use getWikiIndex instead).
+ */
+export function inspectIndexFile(config: WikiConfig): IndexFileHealth {
+  const file = resolveWikiPath(config, INDEX_FILE)
+  if (!fs.existsSync(file)) return { path: file, exists: false, valid: true, pageCount: 0, generated: null }
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
+    const valid =
+      parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      (parsed as { version?: unknown }).version === INDEX_VERSION &&
+      typeof (parsed as { pages?: unknown }).pages === "object" &&
+      (parsed as { pages?: unknown }).pages !== null
+    if (!valid) return { path: file, exists: true, valid: false, pageCount: 0, generated: null }
+    const pages = (parsed as { pages: Record<string, unknown> }).pages
+    return {
+      path: file,
+      exists: true,
+      valid: true,
+      pageCount: Object.keys(pages).length,
+      generated: ((parsed as { generated?: unknown }).generated as string) ?? null,
+    }
+  } catch {
+    return { path: file, exists: true, valid: false, pageCount: 0, generated: null }
   }
 }
 

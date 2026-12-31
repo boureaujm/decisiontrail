@@ -4,7 +4,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { auditWiki, deletePages, listPages, readPage, slugify, statusSummary, writePage } from "../core/store"
+import { auditWiki, deletePages, diagnoseWiki, listPages, readPage, slugify, statusSummary, writePage } from "../core/store"
+import { flushWikiIndexPersistence, INDEX_FILE } from "../core/wiki-index"
 import type { WikiConfig } from "../core/config"
 
 const roots: string[] = []
@@ -245,5 +246,82 @@ describe("auditWiki", () => {
     writePage(config, { section: "concepts", title: "Auth Flows", body: "tokens are exchanged for a session cookie" })
     const audit = auditWiki(config) as { nearDuplicates: unknown[] }
     expect(audit.nearDuplicates.length).toBeGreaterThan(0)
+  })
+})
+
+describe("diagnoseWiki", () => {
+  type Report = {
+    root: string
+    projectRoot: string
+    sections: Array<{ id: string; title: string; exists: boolean }>
+    filesystem: { projectRootExists: boolean; wikiRootExists: boolean; wikiRootWritable: boolean | null }
+    index: { exists: boolean; valid: boolean }
+    lock: { path: string; present: boolean; stale: boolean }
+    problems: string[]
+  }
+
+  test("reports the effective root, configured sections, and no problems for a healthy wiki", () => {
+    const config = tmp()
+    writePage(config, { section: "concepts", title: "Auth", body: "x" })
+    const report = diagnoseWiki(config) as Report
+    expect(report.root).toBe(config.directory)
+    expect(report.projectRoot).toBe(config.root)
+    expect(report.sections.map((section) => section.id)).toEqual(["adr", "concepts"])
+    expect(report.sections.find((section) => section.id === "concepts")?.exists).toBe(true)
+    expect(report.filesystem.projectRootExists).toBe(true)
+    expect(report.filesystem.wikiRootExists).toBe(true)
+    expect(report.filesystem.wikiRootWritable).toBe(true)
+    expect(report.lock.present).toBe(false)
+    expect(report.problems).toEqual([])
+  })
+
+  test("reports an uninitialized wiki without treating it as a problem", () => {
+    const config = tmp()
+    const report = diagnoseWiki(config) as Report
+    expect(report.filesystem.wikiRootExists).toBe(false)
+    expect(report.sections.every((section) => section.exists === false)).toBe(true)
+    expect(report.problems).toEqual([])
+  })
+
+  test("flags a stale mutation lock as a problem", () => {
+    const config = tmp()
+    writePage(config, { section: "concepts", title: "Auth", body: "x" })
+    const lock = path.join(config.directory, ".decisiontrail.lock")
+    fs.mkdirSync(lock, { recursive: true })
+    fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: 0 }), "utf8")
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(lock, old, old)
+
+    const report = diagnoseWiki(config) as Report
+    expect(report.lock).toEqual({ path: lock, present: true, stale: true })
+    expect(report.problems.some((problem) => problem.includes("Stale wiki mutation lock"))).toBe(true)
+    fs.rmSync(lock, { recursive: true, force: true })
+  })
+
+  test("does not flag an actively held, non-stale lock", () => {
+    const config = tmp()
+    writePage(config, { section: "concepts", title: "Auth", body: "x" })
+    const lock = path.join(config.directory, ".decisiontrail.lock")
+    fs.mkdirSync(lock, { recursive: true })
+    fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid }), "utf8")
+
+    const report = diagnoseWiki(config) as Report
+    expect(report.lock).toEqual({ path: lock, present: true, stale: false })
+    expect(report.problems).toEqual([])
+    fs.rmSync(lock, { recursive: true, force: true })
+  })
+
+  test("flags a malformed on-disk index cache without rebuilding it", () => {
+    const config = tmp()
+    writePage(config, { section: "concepts", title: "Auth", body: "x" })
+    flushWikiIndexPersistence(config)
+    const indexPath = path.join(config.directory, INDEX_FILE)
+    fs.writeFileSync(indexPath, "{ not json", "utf8")
+
+    const report = diagnoseWiki(config) as Report
+    expect(report.index.exists).toBe(true)
+    expect(report.index.valid).toBe(false)
+    expect(report.problems.some((problem) => problem.includes("malformed"))).toBe(true)
+    expect(fs.readFileSync(indexPath, "utf8")).toBe("{ not json")
   })
 })
