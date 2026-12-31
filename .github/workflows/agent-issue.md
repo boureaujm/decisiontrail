@@ -10,6 +10,7 @@ permissions:
 
 engine:
   id: claude
+  model-catalog: false
   auth:
     type: github-oidc
     provider: anthropic
