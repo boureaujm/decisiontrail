@@ -4,7 +4,7 @@ import path from "node:path"
 import { resolveWikiPath, type WikiConfig } from "./config"
 import { invalidatePageCache, readPageCached } from "./cache"
 import { abstractOf, normalize, type WikiPage, type WikiStatus } from "./parse"
-import { getWikiIndex, withoutMd } from "./wiki-index"
+import { getWikiIndex, inspectIndexFile, withoutMd } from "./wiki-index"
 
 export type { WikiPage, WikiStatus } from "./parse"
 
@@ -91,6 +91,19 @@ function lockIsStale(lockPath: string): boolean {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
     return false
   }
+}
+
+/** Read-only snapshot of the mutation lock: whether it exists and whether it looks abandoned. */
+function lockStatus(config: WikiConfig): { path: string; present: boolean; stale: boolean } {
+  const lockPath = safePath(config, ".decisiontrail.lock")
+  if (!fs.existsSync(lockPath)) return { path: lockPath, present: false, stale: false }
+  let stale: boolean
+  try {
+    stale = lockIsStale(lockPath)
+  } catch {
+    stale = true // malformed lock contents are as actionable as a stale one
+  }
+  return { path: lockPath, present: true, stale }
 }
 
 function withMutationLock<T>(config: WikiConfig, operation: () => T): T {
@@ -425,5 +438,79 @@ export function statusSummary(config: WikiConfig): Record<string, unknown> {
     pageCount: [...counts.values()].reduce((total, count) => total + count, 0),
     invalidPages,
     newest: pages.sort((left, right) => right.updated.localeCompare(left.updated)).slice(0, 5).map(({ path: pagePath, title, updated }) => ({ path: pagePath, title, updated })),
+  }
+}
+
+/**
+ * Diagnose setup and wiki problems without touching wiki data: effective root and
+ * sections, filesystem access, on-disk index cache health, and mutation lock state.
+ */
+export function diagnoseWiki(config: WikiConfig): Record<string, unknown> {
+  const problems: string[] = []
+
+  // A missing project/wiki root is normal before the first write; only an
+  // existing-but-wrong-shaped path or a genuine permission problem is actionable.
+  const projectRootExists = fs.existsSync(config.root)
+  if (projectRootExists && !fs.statSync(config.root).isDirectory()) {
+    problems.push(`Project root exists but is not a directory: ${config.root}`)
+  }
+
+  let wikiRoot = config.directory
+  try {
+    wikiRoot = safePath(config, ".")
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : String(error))
+  }
+  const wikiRootExists = fs.existsSync(wikiRoot)
+  if (wikiRootExists && !fs.statSync(wikiRoot).isDirectory()) {
+    problems.push(`Wiki root exists but is not a directory: ${wikiRoot}`)
+  }
+
+  // Walk up to the nearest existing ancestor so a not-yet-initialized wiki can
+  // still be checked for whether it could be created.
+  let writableCheckPath = wikiRootExists ? wikiRoot : path.dirname(wikiRoot)
+  while (!fs.existsSync(writableCheckPath)) {
+    const parent = path.dirname(writableCheckPath)
+    if (parent === writableCheckPath) break
+    writableCheckPath = parent
+  }
+  let wikiRootWritable: boolean | null = null
+  if (fs.existsSync(writableCheckPath)) {
+    try {
+      fs.accessSync(writableCheckPath, fs.constants.W_OK)
+      wikiRootWritable = true
+    } catch {
+      wikiRootWritable = false
+      problems.push(`No write access to ${writableCheckPath}; wiki writes will fail.`)
+    }
+  }
+
+  const sections = config.sections.map((section) => {
+    try {
+      return { id: section.id, title: section.title, exists: fs.existsSync(safePath(config, section.id)) }
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error))
+      return { id: section.id, title: section.title, exists: false }
+    }
+  })
+
+  const index = inspectIndexFile(config)
+  if (index.exists && !index.valid) {
+    problems.push(`Wiki index at ${index.path} is malformed or outdated; it will be rebuilt automatically on next read.`)
+  }
+
+  const lock = lockStatus(config)
+  if (lock.present && lock.stale) {
+    problems.push(`Stale wiki mutation lock at ${lock.path}; remove it before retrying writes.`)
+  }
+
+  return {
+    root: config.directory,
+    projectRoot: config.root,
+    sections,
+    filesystem: { projectRootExists, wikiRootExists, wikiRootWritable },
+    index,
+    lock,
+    problems,
   }
 }

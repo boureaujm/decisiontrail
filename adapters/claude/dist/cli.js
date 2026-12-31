@@ -351,6 +351,27 @@ function loadIndex(config) {
     return { version: INDEX_VERSION, generated: "", pages: {} };
   }
 }
+function inspectIndexFile(config) {
+  const file = resolveWikiPath(config, INDEX_FILE);
+  if (!fs4.existsSync(file))
+    return { path: file, exists: false, valid: true, pageCount: 0, generated: null };
+  try {
+    const parsed = JSON.parse(fs4.readFileSync(file, "utf8"));
+    const valid = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && parsed.version === INDEX_VERSION && typeof parsed.pages === "object" && parsed.pages !== null;
+    if (!valid)
+      return { path: file, exists: true, valid: false, pageCount: 0, generated: null };
+    const pages = parsed.pages;
+    return {
+      path: file,
+      exists: true,
+      valid: true,
+      pageCount: Object.keys(pages).length,
+      generated: parsed.generated ?? null
+    };
+  } catch {
+    return { path: file, exists: true, valid: false, pageCount: 0, generated: null };
+  }
+}
 function persist(config, index) {
   resolveWikiPath(config, ".");
   fs4.mkdirSync(config.directory, { recursive: true });
@@ -546,6 +567,18 @@ function lockIsStale(lockPath) {
       return true;
     return false;
   }
+}
+function lockStatus(config) {
+  const lockPath = safePath(config, ".decisiontrail.lock");
+  if (!fs5.existsSync(lockPath))
+    return { path: lockPath, present: false, stale: false };
+  let stale;
+  try {
+    stale = lockIsStale(lockPath);
+  } catch {
+    stale = true;
+  }
+  return { path: lockPath, present: true, stale };
 }
 function withMutationLock(config, operation) {
   const wikiRoot = safePath(config, ".");
@@ -866,6 +899,65 @@ function statusSummary(config) {
     pageCount: [...counts.values()].reduce((total, count) => total + count, 0),
     invalidPages,
     newest: pages.sort((left, right) => right.updated.localeCompare(left.updated)).slice(0, 5).map(({ path: pagePath, title, updated }) => ({ path: pagePath, title, updated }))
+  };
+}
+function diagnoseWiki(config) {
+  const problems = [];
+  const projectRootExists = fs5.existsSync(config.root);
+  if (projectRootExists && !fs5.statSync(config.root).isDirectory()) {
+    problems.push(`Project root exists but is not a directory: ${config.root}`);
+  }
+  let wikiRoot = config.directory;
+  try {
+    wikiRoot = safePath(config, ".");
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : String(error));
+  }
+  const wikiRootExists = fs5.existsSync(wikiRoot);
+  if (wikiRootExists && !fs5.statSync(wikiRoot).isDirectory()) {
+    problems.push(`Wiki root exists but is not a directory: ${wikiRoot}`);
+  }
+  let writableCheckPath = wikiRootExists ? wikiRoot : path4.dirname(wikiRoot);
+  while (!fs5.existsSync(writableCheckPath)) {
+    const parent = path4.dirname(writableCheckPath);
+    if (parent === writableCheckPath)
+      break;
+    writableCheckPath = parent;
+  }
+  let wikiRootWritable = null;
+  if (fs5.existsSync(writableCheckPath)) {
+    try {
+      fs5.accessSync(writableCheckPath, fs5.constants.W_OK);
+      wikiRootWritable = true;
+    } catch {
+      wikiRootWritable = false;
+      problems.push(`No write access to ${writableCheckPath}; wiki writes will fail.`);
+    }
+  }
+  const sections = config.sections.map((section) => {
+    try {
+      return { id: section.id, title: section.title, exists: fs5.existsSync(safePath(config, section.id)) };
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+      return { id: section.id, title: section.title, exists: false };
+    }
+  });
+  const index = inspectIndexFile(config);
+  if (index.exists && !index.valid) {
+    problems.push(`Wiki index at ${index.path} is malformed or outdated; it will be rebuilt automatically on next read.`);
+  }
+  const lock = lockStatus(config);
+  if (lock.present && lock.stale) {
+    problems.push(`Stale wiki mutation lock at ${lock.path}; remove it before retrying writes.`);
+  }
+  return {
+    root: config.directory,
+    projectRoot: config.root,
+    sections,
+    filesystem: { projectRootExists, wikiRootExists, wikiRootWritable },
+    index,
+    lock,
+    problems
   };
 }
 // core/search.ts
@@ -1249,6 +1341,7 @@ status
   index [--section id]
   delete <path.md> [more paths...]
   audit
+  doctor
   stop-hook (invoked by the Claude Code Stop hook; reads hook JSON on stdin)`;
 var CLI_INVOCATION = 'node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js"';
 
@@ -1385,6 +1478,8 @@ ${page.body}`;
     }
     case "audit":
       return json(auditWiki(config));
+    case "doctor":
+      return json(diagnoseWiki(config));
     default:
       throw new UsageError(`unknown command "${command}".`);
   }

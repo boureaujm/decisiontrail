@@ -8,6 +8,7 @@ export type { WikiConfig, WikiSection } from "./config"
 export {
   auditWiki,
   deletePages,
+  diagnoseWiki,
   listPages,
   readPage,
   regenerateIndexes,

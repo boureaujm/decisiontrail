@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
-import { auditWiki, deletePages, listPages, readPage, regenerateIndexes, resolveConfig, searchWiki, slugify, statusSummary, writePage } from "../../core/index"
+import { auditWiki, deletePages, diagnoseWiki, listPages, readPage, regenerateIndexes, resolveConfig, searchWiki, slugify, statusSummary, writePage } from "../../core/index"
 
 type Input = Record<string, unknown>
 type ToolContext = { sessionID: string; agent?: string; messageID: string; id: string }
@@ -200,6 +200,11 @@ export default Plugin.define({
         name: "audit",
         description: "Check metadata, duplicate/near-duplicate pages, broken wiki links, orphan pages, and generated-index drift. Read-only.",
         execute: () => auditWiki(config),
+      })
+      register(editor, {
+        name: "doctor",
+        description: "Diagnose setup and wiki problems: effective root and sections, filesystem access, index cache health, and stale mutation locks. Read-only.",
+        execute: () => diagnoseWiki(config),
       })
     })
   },

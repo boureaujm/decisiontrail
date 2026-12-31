@@ -110,6 +110,7 @@ describe("plugin setup", () => {
       "index",
       "delete",
       "audit",
+      "doctor",
     ])
     expect(collected.skills.map((skill) => skill.id).sort()).toEqual([
       "feedback-policy",
