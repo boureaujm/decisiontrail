@@ -755,29 +755,41 @@ ${input.body.trim()}` : input.body.trim();
     return { path: relative, mode };
   });
 }
-function deletePages(config, refs) {
+function resolveDeletionTargets(config, refs) {
   if (!Array.isArray(refs) || refs.length === 0)
     throw new Error("refs must be a non-empty array of wiki-relative paths.");
+  const targets = [];
+  const missing = [];
+  const seen = new Set;
+  for (const ref of refs) {
+    if (typeof ref !== "string" || ref.trim() === "")
+      throw new Error("Every ref must be a non-empty wiki-relative path.");
+    const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.md$/, "");
+    if (seen.has(normalized))
+      continue;
+    seen.add(normalized);
+    const filePath = safePath(config, `${normalized}.md`);
+    const section = normalized.split("/")[0];
+    if (!config.sections.some((entry) => entry.id === section) || path4.basename(filePath) === "index.md" || !fs5.existsSync(filePath)) {
+      missing.push(normalized);
+      continue;
+    }
+    targets.push({ normalized, filePath });
+  }
+  return { targets, missing };
+}
+function previewDeletePages(config, refs) {
+  const { targets, missing } = resolveDeletionTargets(config, refs);
+  return { wouldDelete: targets.map((target) => target.normalized), missing };
+}
+function deletePages(config, refs) {
   return withMutationLock(config, () => {
+    const { targets, missing } = resolveDeletionTargets(config, refs);
     const deleted = [];
-    const missing = [];
-    const seen = new Set;
-    for (const ref of refs) {
-      if (typeof ref !== "string" || ref.trim() === "")
-        throw new Error("Every ref must be a non-empty wiki-relative path.");
-      const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.md$/, "");
-      if (seen.has(normalized))
-        continue;
-      seen.add(normalized);
-      const filePath = safePath(config, `${normalized}.md`);
-      const section = normalized.split("/")[0];
-      if (!config.sections.some((entry) => entry.id === section) || path4.basename(filePath) === "index.md" || !fs5.existsSync(filePath)) {
-        missing.push(normalized);
-        continue;
-      }
-      fs5.rmSync(filePath);
-      invalidatePageCache(filePath);
-      deleted.push(normalized);
+    for (const target of targets) {
+      fs5.rmSync(target.filePath);
+      invalidatePageCache(target.filePath);
+      deleted.push(target.normalized);
     }
     if (deleted.length)
       regenerateIndexesUnlocked(config);
@@ -1339,7 +1351,9 @@ status
   write --section id --title "t" [--mode create|overwrite|append] [--status s]
         [--tags a,b] [--sources a,b] [--related a,b] [--slug s]    body on stdin
   index [--section id]
-  delete <path.md> [more paths...]
+  delete <path.md> [more paths...] [--dry-run] [--yes]
+    without --yes, lists what would be deleted and deletes nothing;
+    --dry-run always previews, even alongside --yes
   audit
   doctor
   stop-hook (invoked by the Claude Code Stop hook; reads hook JSON on stdin)`;
@@ -1360,7 +1374,7 @@ function packageRoot() {
   }
   throw new UsageError("connect and install must be run through npx decisiontrail from the npm package.");
 }
-function parseArgs(argv) {
+function parseArgs(argv, booleanFlags = new Set) {
   const positional = [];
   const flags = new Map;
   for (let index = 0;index < argv.length; index++) {
@@ -1369,14 +1383,22 @@ function parseArgs(argv) {
       positional.push(arg);
       continue;
     }
+    const name = arg.slice(2);
+    if (booleanFlags.has(name)) {
+      flags.set(name, "true");
+      continue;
+    }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith("--"))
       throw new UsageError(`option ${arg} needs a value.`);
-    flags.set(arg.slice(2), value);
+    flags.set(name, value);
     index++;
   }
   return { positional, flags };
 }
+var BOOLEAN_FLAGS = {
+  delete: new Set(["dry-run", "yes"])
+};
 function list(value) {
   return value === undefined ? undefined : value.split(",").map((item) => item.trim()).filter(Boolean);
 }
@@ -1474,7 +1496,13 @@ ${page.body}`;
     case "delete": {
       if (positional.length === 0)
         throw new UsageError("delete needs at least one wiki-relative path.");
-      return json(deletePages(config, positional));
+      const dryRun = flags.get("dry-run") === "true";
+      const confirmed = flags.get("yes") === "true";
+      if (dryRun || !confirmed) {
+        const preview = previewDeletePages(config, positional);
+        return json({ ...preview, confirmed: false });
+      }
+      return json({ ...deletePages(config, positional), confirmed: true });
     }
     case "audit":
       return json(auditWiki(config));
@@ -1527,7 +1555,7 @@ function main() {
       stopHook();
       return;
     }
-    const { positional, flags } = parseArgs(rest);
+    const { positional, flags } = parseArgs(rest, BOOLEAN_FLAGS[command] ?? new Set);
     config = resolveConfig(undefined, process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), path6.join(path6.dirname(fileURLToPath(import.meta.url)), "..", "config.json"));
     const output = run2(config, command, positional, flags);
     if (output)

@@ -38,7 +38,7 @@ Do not write after every exchange by default. Capture only when a capture rule a
 
 ## Deletion
 
-For `/decisiontrail-delete`, identify candidates with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" search` or `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" list`, display them, and wait for explicit user approval. Delete only approved exact wiki-relative paths with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" delete`; never delete indexes or unapproved matches. Report deleted and missing paths.
+For `/decisiontrail-delete`, identify candidates with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" search` or `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" list`, display them, and wait for explicit user approval. Delete only approved exact wiki-relative paths with `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/decisiontrail/dist/cli.js" delete --yes`; never delete indexes or unapproved matches. Report deleted and missing paths.
 
 ## Consistency review
 

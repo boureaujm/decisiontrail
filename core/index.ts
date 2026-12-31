@@ -10,6 +10,7 @@ export {
   deletePages,
   diagnoseWiki,
   listPages,
+  previewDeletePages,
   readPage,
   regenerateIndexes,
   slugify,

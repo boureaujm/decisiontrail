@@ -10,6 +10,7 @@ import {
   diagnoseWiki,
   flushWikiIndexPersistence,
   listPages,
+  previewDeletePages,
   readPage,
   regenerateIndexes,
   resolveConfig,
@@ -32,7 +33,9 @@ status
   write --section id --title "t" [--mode create|overwrite|append] [--status s]
         [--tags a,b] [--sources a,b] [--related a,b] [--slug s]    body on stdin
   index [--section id]
-  delete <path.md> [more paths...]
+  delete <path.md> [more paths...] [--dry-run] [--yes]
+    without --yes, lists what would be deleted and deletes nothing;
+    --dry-run always previews, even alongside --yes
   audit
   doctor
   stop-hook (invoked by the Claude Code Stop hook; reads hook JSON on stdin)`;
@@ -59,7 +62,10 @@ function packageRoot(): string {
   throw new UsageError("connect and install must be run through npx decisiontrail from the npm package.");
 }
 
-function parseArgs(argv: string[]): {
+function parseArgs(
+  argv: string[],
+  booleanFlags: ReadonlySet<string> = new Set(),
+): {
   positional: string[];
   flags: Map<string, string>;
 } {
@@ -71,14 +77,24 @@ function parseArgs(argv: string[]): {
       positional.push(arg);
       continue;
     }
+    const name = arg.slice(2);
+    if (booleanFlags.has(name)) {
+      flags.set(name, "true");
+      continue;
+    }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith("--"))
       throw new UsageError(`option ${arg} needs a value.`);
-    flags.set(arg.slice(2), value);
+    flags.set(name, value);
     index++;
   }
   return { positional, flags };
 }
+
+// Flags parsed without a following value, per command.
+const BOOLEAN_FLAGS: Record<string, ReadonlySet<string>> = {
+  delete: new Set(["dry-run", "yes"]),
+};
 
 function list(value: string | undefined): string[] | undefined {
   return value === undefined
@@ -206,7 +222,13 @@ function run(
     case "delete": {
       if (positional.length === 0)
         throw new UsageError("delete needs at least one wiki-relative path.");
-      return json(deletePages(config, positional));
+      const dryRun = flags.get("dry-run") === "true";
+      const confirmed = flags.get("yes") === "true";
+      if (dryRun || !confirmed) {
+        const preview = previewDeletePages(config, positional);
+        return json({ ...preview, confirmed: false });
+      }
+      return json({ ...deletePages(config, positional), confirmed: true });
     }
 
     case "audit":
@@ -278,7 +300,7 @@ function main(): void {
       stopHook();
       return;
     }
-    const { positional, flags } = parseArgs(rest);
+    const { positional, flags } = parseArgs(rest, BOOLEAN_FLAGS[command] ?? new Set());
     // Claude Code runs the CLI from the project; CLAUDE_PROJECT_DIR is the authority when set.
     // The reference config ships next to the built cli.js (one directory up from src/ or dist/).
     config = resolveConfig(
