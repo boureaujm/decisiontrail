@@ -8,6 +8,11 @@ permissions:
   contents: read
   id-token: write
 
+network:
+  allowed:
+    - defaults
+    - node
+
 engine:
   id: claude
   model-catalog: false
