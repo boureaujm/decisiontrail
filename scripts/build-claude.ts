@@ -31,7 +31,7 @@ const REPLACEMENTS: Array<[string, string]> = [
   ["`wiki_list`", `\`${CLAUDE_CLI} list\``],
   ["`wiki_search`", `\`${CLAUDE_CLI} search\``],
   ["`wiki_audit`", `\`${CLAUDE_CLI} audit\``],
-  ["`wiki_delete`", `\`${CLAUDE_CLI} delete\``],
+  ["`wiki_delete`", `\`${CLAUDE_CLI} delete --yes\``],
 ]
 
 function applyReplacements(text: string): string {

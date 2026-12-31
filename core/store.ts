@@ -291,26 +291,46 @@ export function writePage(config: WikiConfig, input: WritePageInput): { path: st
   })
 }
 
-export function deletePages(config: WikiConfig, refs: string[]): { deleted: string[]; missing: string[] } {
+interface DeletionTarget {
+  normalized: string
+  filePath: string
+}
+
+function resolveDeletionTargets(config: WikiConfig, refs: string[]): { targets: DeletionTarget[]; missing: string[] } {
   if (!Array.isArray(refs) || refs.length === 0) throw new Error("refs must be a non-empty array of wiki-relative paths.")
+  const targets: DeletionTarget[] = []
+  const missing: string[] = []
+  const seen = new Set<string>()
+  for (const ref of refs) {
+    if (typeof ref !== "string" || ref.trim() === "") throw new Error("Every ref must be a non-empty wiki-relative path.")
+    const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.md$/, "")
+    if (seen.has(normalized)) continue
+    seen.add(normalized)
+    const filePath = safePath(config, `${normalized}.md`)
+    const section = normalized.split("/")[0]
+    if (!config.sections.some((entry) => entry.id === section) || path.basename(filePath) === "index.md" || !fs.existsSync(filePath)) {
+      missing.push(normalized)
+      continue
+    }
+    targets.push({ normalized, filePath })
+  }
+  return { targets, missing }
+}
+
+// Lists the exact normalized paths deletePages would remove, without touching the filesystem.
+export function previewDeletePages(config: WikiConfig, refs: string[]): { wouldDelete: string[]; missing: string[] } {
+  const { targets, missing } = resolveDeletionTargets(config, refs)
+  return { wouldDelete: targets.map((target) => target.normalized), missing }
+}
+
+export function deletePages(config: WikiConfig, refs: string[]): { deleted: string[]; missing: string[] } {
   return withMutationLock(config, () => {
+    const { targets, missing } = resolveDeletionTargets(config, refs)
     const deleted: string[] = []
-    const missing: string[] = []
-    const seen = new Set<string>()
-    for (const ref of refs) {
-      if (typeof ref !== "string" || ref.trim() === "") throw new Error("Every ref must be a non-empty wiki-relative path.")
-      const normalized = ref.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.md$/, "")
-      if (seen.has(normalized)) continue
-      seen.add(normalized)
-      const filePath = safePath(config, `${normalized}.md`)
-      const section = normalized.split("/")[0]
-      if (!config.sections.some((entry) => entry.id === section) || path.basename(filePath) === "index.md" || !fs.existsSync(filePath)) {
-        missing.push(normalized)
-        continue
-      }
-      fs.rmSync(filePath)
-      invalidatePageCache(filePath)
-      deleted.push(normalized)
+    for (const target of targets) {
+      fs.rmSync(target.filePath)
+      invalidatePageCache(target.filePath)
+      deleted.push(target.normalized)
     }
     if (deleted.length) regenerateIndexesUnlocked(config)
     return { deleted, missing }

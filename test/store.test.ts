@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { auditWiki, deletePages, diagnoseWiki, listPages, readPage, slugify, statusSummary, writePage } from "../core/store"
+import { auditWiki, deletePages, diagnoseWiki, listPages, previewDeletePages, readPage, slugify, statusSummary, writePage } from "../core/store"
 import { flushWikiIndexPersistence, INDEX_FILE } from "../core/wiki-index"
 import type { WikiConfig } from "../core/config"
 
@@ -219,6 +219,18 @@ describe("deletePages", () => {
     expect(result.deleted).toEqual(["concepts/auth"])
     expect(result.missing).toEqual(["concepts/missing"])
     expect(listPages(config)).toHaveLength(0)
+  })
+})
+
+describe("previewDeletePages", () => {
+  test("reports what would be deleted without touching the filesystem", () => {
+    const config = tmp()
+    writePage(config, { section: "concepts", title: "Auth", body: "x" })
+    const preview = previewDeletePages(config, ["concepts/auth", "concepts/missing"])
+    expect(preview.wouldDelete).toEqual(["concepts/auth"])
+    expect(preview.missing).toEqual(["concepts/missing"])
+    expect(listPages(config)).toHaveLength(1)
+    expect(readPage(config, "concepts/auth").body).toBe("x")
   })
 })
 
